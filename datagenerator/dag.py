@@ -82,27 +82,26 @@ class DAG:
             name: Unique identifier for the node
             noise: NoiseGenerator instance (takes precedence if provided)
             noise_type: Type of noise ("gaussian", "uniform", "laplacian", "student_t")
-            noise_std: Standard deviation for Gaussian noise (convenience parameter)
-            noise_params: Additional parameters for noise generator
+            noise_std: Standard deviation of the noise, for every ``noise_type``.
+                The scale parameter of each distribution is derived from it, so that
+                ``std(noise) == noise_std``. Ignored when ``noise`` is given.
+            noise_params: Additional parameters for noise generator (e.g. ``{"df": 5}``
+                for Student-t, ``{"mean": 1.0}`` for Gaussian, ``{"low": 0, "high": 2}``
+                for uniform, which then overrides ``noise_std``).
 
         Returns:
             Self for method chaining
         """
+        if name in self.categorical_nodes:
+            raise ValueError(f"'{name}' is a categorical variable; it cannot be redefined as a continuous node.")
+        owner = self.get_categorical_owner(name)
+        if owner is not None:
+            raise ValueError(f"'{name}' is an internal sub-node of categorical '{owner}'.")
         if name in self.nodes:
             warnings.warn(f"Node '{name}' already exists, updating it.", stacklevel=2)
 
         if noise is None:
-            noise_params = noise_params or {}
-            if noise_type == "gaussian":
-                noise = GaussianNoise(std=noise_std, **noise_params)
-            elif noise_type == "uniform":
-                noise = UniformNoise(**noise_params)
-            elif noise_type == "laplacian":
-                noise = LaplacianNoise(scale=noise_std, **noise_params)
-            elif noise_type == "student_t":
-                noise = StudentTNoise(scale=noise_std, **noise_params)
-            else:
-                raise ValueError(f"Unknown noise type: {noise_type}")
+            noise = _noise_from_std(noise_type, noise_std, noise_params or {})
 
         self.nodes[name] = Node(name=name, noise=noise)
         self._topological_order = None  # Invalidate cache
@@ -116,11 +115,17 @@ class DAG:
     ) -> DAG:
         """Add a categorical variable, internally expanded into one-hot sub-nodes.
 
+        The variable is sampled from ``softmax(log(p_k) + score_k)``, where ``score_k``
+        is the sum of parent contributions to category k. Without parents this is
+        exactly ``probabilities``. With parents, ``probabilities`` is the distribution
+        when all parent contributions are zero (the baseline, i.e. per-category
+        intercepts), not the marginal prevalence, since softmax is non-linear.
+
         Args:
             name: User-facing name for the categorical variable.
             categories: List of category labels (e.g., ["R", "G", "B"]).
-            probabilities: Sampling probabilities for root categorical nodes.
-                If None, the node is a child whose distribution comes from parents via softmax.
+            probabilities: Category probabilities (root) or baseline probabilities (child).
+                Required for root nodes. For a child, None means a uniform baseline.
 
         Returns:
             Self for method chaining.
@@ -129,12 +134,15 @@ class DAG:
             raise ValueError(f"Node '{name}' already exists in the DAG.")
 
         info = CategoricalNodeInfo(name=name, categories=categories, probabilities=probabilities)
-        self.categorical_nodes[name] = info
+        colliding = [sn for sn in info.sub_node_names if sn in self.nodes or sn in self.categorical_nodes]
+        if colliding:
+            raise ValueError(f"Sub-node names {colliding} of '{name}' collide with existing nodes.")
 
         # Add one-hot sub-nodes with zero-std noise (placeholder, never used during sampling)
         for sub_name in info.sub_node_names:
             self.add_node(sub_name, noise_std=0.0)
             self._sub_node_to_categorical[sub_name] = name
+        self.categorical_nodes[name] = info
 
         return self
 
@@ -150,7 +158,7 @@ class DAG:
         self,
         source: str,
         target: str,
-        weight: float = 1.0,
+        weight: float | None = None,
         transform: Transform | str | None = None,
         transform_params: dict | None = None,
         weights: dict[str, float] | None = None,
@@ -164,17 +172,30 @@ class DAG:
         Args:
             source: Name of the parent node (may be categorical).
             target: Name of the child node (may be categorical).
-            weight: Scalar weight (used only for continuous→continuous edges).
+            weight: Scalar weight for continuous→continuous edges (default 1.0).
+                Not accepted for categorical edges: use ``weights``.
             transform: Transform instance or name (continuous→continuous edges).
             transform_params: Parameters for named transforms.
             weights: Per-category weights, e.g. {"R": 2.0, "G": -1.0}.
-                Required when source or target is categorical.
+                Required when source or target is categorical. Missing categories
+                get weight 0 (they act as reference); unknown categories raise.
             transforms: Per-category transforms, e.g. {"R": "quadratic"}.
                 Missing keys default to identity.
 
         Returns:
             Self for method chaining.
+
+        Raises:
+            ValueError: If the edge already exists, would create a cycle, or the
+                arguments do not fit the kind of edge.
         """
+        for endpoint in (source, target):
+            owner = self.get_categorical_owner(endpoint)
+            if owner is not None:
+                raise ValueError(f"'{endpoint}' is an internal sub-node; connect to '{owner}' with `weights`.")
+        if source == target:
+            raise ValueError(f"Self-loop {source} -> {target} would create a cycle")
+
         source_is_cat = self.is_categorical(source)
         target_is_cat = self.is_categorical(target)
 
@@ -183,19 +204,32 @@ class DAG:
 
         # Dispatch to categorical edge logic if either endpoint is categorical
         if source_is_cat or target_is_cat:
+            if weight is not None or transform is not None:
+                raise ValueError(
+                    f"Edge {source} -> {target} involves a categorical variable: give per-category "
+                    "`weights` (and optionally `transforms`) instead of `weight`/`transform`."
+                )
             return self._add_categorical_edge(
                 source, target, source_is_cat, target_is_cat, weights, transforms, transform_params
             )
 
         # --- Standard continuous→continuous edge ---
+        if weights is not None or transforms is not None:
+            raise ValueError(f"`weights`/`transforms` are only for categorical edges; {source} -> {target} is not.")
+        if weight is None:
+            weight = 1.0
+
         # Auto-create nodes if they don't exist
         if source not in self.nodes:
             self.add_node(source)
         if target not in self.nodes:
             self.add_node(target)
 
-        # Mark target as non-root
-        self.nodes[target].is_root = False
+        if source in self.get_parents(target):
+            raise ValueError(
+                f"Edge {source} -> {target} already exists. Combine the effects in one transform "
+                "(e.g. PolynomialTransform(degrees=[1, 2]) or CustomTransform) instead of adding it twice."
+            )
 
         # Handle transform
         if transform is None:
@@ -214,8 +248,10 @@ class DAG:
         except ValueError as e:
             # Remove the edge if it creates a cycle
             self.edges[target].pop()
+            self._topological_order = None
             raise ValueError(f"Adding edge {source} -> {target} would create a cycle") from e
 
+        self.nodes[target].is_root = False
         return self
 
     def _add_categorical_edge(
@@ -231,48 +267,53 @@ class DAG:
         """Internal: create per-category sub-edges for categorical endpoints."""
         transforms = transforms or {}
         transform_params = transform_params or {}
+        info = self.categorical_nodes[source if source_is_cat else target]
+        other = target if source_is_cat else source
 
-        if source_is_cat:
-            # Categorical parent → continuous child: one edge per source sub-node
-            info = self.categorical_nodes[source]
-            if target not in self.nodes:
-                self.add_node(target)
-            weights = weights or {cat: 0.0 for cat in info.categories}
+        if not weights:
+            raise ValueError(
+                f"Edge {source} -> {target}: `weights` must give at least one per-category weight, "
+                f"for categories {info.categories}."
+            )
+        unknown = (set(weights) | set(transforms)) - set(info.categories)
+        if unknown:
+            raise ValueError(f"Unknown categories {sorted(unknown)} for '{info.name}'. Options: {info.categories}")
+        if other in self.nodes and any(
+            edge.source == other or edge.source in info.sub_node_names
+            for sub_target in ([target] if source_is_cat else info.sub_node_names)
+            for edge in self.edges.get(sub_target, [])
+        ):
+            raise ValueError(f"Edge {source} -> {target} already exists.")
 
-            for cat in info.categories:
-                sub_name = f"{source}_{cat}"
-                w = weights.get(cat, 0.0)
-                t = transforms.get(cat, "identity")
-                if isinstance(t, str):
-                    t = get_transform(t, **transform_params)
-                self.nodes[target].is_root = False
-                edge = Edge(source=sub_name, target=target, weight=w, transform=t)
-                self.edges[target].append(edge)
+        if other not in self.nodes:
+            self.add_node(other)
 
-        else:
-            # Continuous parent → categorical child: one edge per target sub-node
-            info = self.categorical_nodes[target]
-            if source not in self.nodes:
-                self.add_node(source)
-            weights = weights or {cat: 0.0 for cat in info.categories}
+        # One sub-edge per category: from each one-hot sub-node (categorical parent)
+        # or into each category's score sub-node (categorical child).
+        new_edges: list[Edge] = []
+        for cat, sub_name in zip(info.categories, info.sub_node_names, strict=True):
+            t = transforms.get(cat, "identity")
+            if isinstance(t, str):
+                t = get_transform(t, **transform_params)
+            if source_is_cat:
+                edge = Edge(source=sub_name, target=target, weight=weights.get(cat, 0.0), transform=t)
+            else:
+                edge = Edge(source=source, target=sub_name, weight=weights.get(cat, 0.0), transform=t)
+            self.edges[edge.target].append(edge)
+            new_edges.append(edge)
 
-            for cat in info.categories:
-                sub_name = f"{target}_{cat}"
-                w = weights.get(cat, 0.0)
-                t = transforms.get(cat, "identity")
-                if isinstance(t, str):
-                    t = get_transform(t, **transform_params)
-                self.nodes[sub_name].is_root = False
-                edge = Edge(source=source, target=sub_name, weight=w, transform=t)
-                self.edges[sub_name].append(edge)
-
-        # Check for cycles
+        # Check for cycles; on failure remove every sub-edge added above
         self._topological_order = None
         try:
             self._compute_topological_order()
         except ValueError as e:
+            for edge in new_edges:
+                self.edges[edge.target].remove(edge)
+            self._topological_order = None
             raise ValueError(f"Adding edge {source} -> {target} would create a cycle") from e
 
+        for edge in new_edges:
+            self.nodes[edge.target].is_root = False
         return self
 
     def _compute_topological_order(self) -> list[str]:
@@ -355,6 +396,9 @@ class DAG:
 
         if node not in self.nodes:
             raise ValueError(f"Node '{node}' not in DAG")
+        owner = self.get_categorical_owner(node)
+        if owner is not None:
+            raise ValueError(f"'{node}' is an internal sub-node; intervene on '{owner}' with a category name.")
         if isinstance(value, str):
             raise TypeError(f"String value '{value}' is only valid for categorical nodes, but '{node}' is continuous.")
         self.nodes[node].intervened = True
@@ -412,6 +456,8 @@ class DAG:
                             owner = self.get_categorical_owner(edge.source)
                             parent_names.add(owner if owner else edge.source)
                     lines.append(f"\n{name} [categorical: {info.categories}] <- {', '.join(sorted(parent_names))}")
+                    if info.probabilities is not None:
+                        lines.append(f"  baseline probabilities: {info.probabilities}")
                     for sn in info.sub_node_names:
                         for edge in self.edges.get(sn, []):
                             lines.append(f"  {edge.source} -> {sn}: weight={edge.weight}, transform={edge.transform}")
@@ -470,9 +516,11 @@ class DAG:
                 else:
                     # Child categorical: show score equations + softmax
                     score_lines = []
-                    for cat, sub_name in zip(info.categories, info.sub_node_names, strict=True):
+                    for index, (cat, sub_name) in enumerate(zip(info.categories, info.sub_node_names, strict=True)):
                         edges = self.edges.get(sub_name, [])
                         terms = []
+                        if info.probabilities is not None:
+                            terms.append(f"log({info.probabilities[index]:.2f})")
                         for edge in edges:
                             transformed = edge.transform.math_notation(edge.source)
                             if edge.weight == 1.0:
@@ -481,7 +529,7 @@ class DAG:
                                 terms.append(f"-{transformed}")
                             else:
                                 terms.append(f"{edge.weight:.2f} * {transformed}")
-                        score_lines.append(f"  score_{cat} = {' + '.join(terms)}")
+                        score_lines.append(f"  score_{cat} = {' + '.join(terms) or '0'}")
                     lines.append(f"{name} ~ Softmax(scores)  where:")
                     lines.extend(score_lines)
             else:
@@ -621,3 +669,44 @@ class DAG:
             lines = [f"  {name} (isolated)" for name in order]
 
         return "DAG:\n" + "\n".join(lines)
+
+
+def _noise_from_std(noise_type: str, noise_std: float, noise_params: dict) -> NoiseGenerator:
+    """Build a noise generator whose standard deviation is ``noise_std``.
+
+    Args:
+        noise_type: One of "gaussian", "uniform", "laplacian", "student_t".
+        noise_std: Target standard deviation of the noise.
+        noise_params: Extra distribution parameters (e.g. ``df`` for Student-t).
+
+    Returns:
+        Generator with the requested standard deviation.
+    """
+    if noise_std < 0:
+        raise ValueError(f"noise_std must be non-negative, got {noise_std}")
+    if {"std", "scale"} & set(noise_params):
+        raise ValueError("Give the spread through noise_std, not as 'std'/'scale' in noise_params.")
+    if noise_type == "gaussian":
+        return GaussianNoise(std=noise_std, **noise_params)
+    if noise_type == "uniform":
+        if "low" in noise_params or "high" in noise_params:
+            if not {"low", "high"} <= set(noise_params):
+                raise ValueError("Uniform noise needs both 'low' and 'high' in noise_params, or neither.")
+            return UniformNoise(**noise_params)
+        # Uniform(-a, a) has variance a^2 / 3
+        half_width = noise_std * np.sqrt(3.0)
+        return UniformNoise(low=-half_width, high=half_width)
+    if noise_type == "laplacian":
+        # Laplace(scale=b) has variance 2 b^2
+        return LaplacianNoise(scale=noise_std / np.sqrt(2.0), **noise_params)
+    if noise_type == "student_t":
+        degrees_of_freedom = noise_params.get("df", StudentTNoise.df)
+        if degrees_of_freedom <= 2:
+            raise ValueError(
+                f"Student-t noise with df={degrees_of_freedom} has no finite variance, so noise_std is "
+                "undefined. Use df > 2, or pass noise=StudentTNoise(df=..., scale=...) directly."
+            )
+        # scale * t_df has variance scale^2 * df / (df - 2)
+        scale = noise_std * np.sqrt((degrees_of_freedom - 2) / degrees_of_freedom)
+        return StudentTNoise(scale=scale, **noise_params)
+    raise ValueError(f"Unknown noise type: {noise_type}")

@@ -107,13 +107,16 @@ class ClassificationDataGenerator:
 
         Args:
             mode: "generative" (Y first, then X|Y) or "causal" (X first, then Y|X)
-            class_balance: P(y=1), the target proportion of positive class
+            class_balance: P(y=1), the target proportion of positive class, before
+                label noise. With label noise e, the observed share of y=1 is
+                class_balance * (1 - e) + (1 - class_balance) * e.
             feature_specs: List of FeatureSpec defining each informative feature
             n_noise_features: Number of pure noise features to add
             noise_feature_std: Std dev for noise features
             link_function: For causal mode - "logistic", "probit", or "linear"
             intercept: For causal mode, intercept term. If None, auto-calibrated to match class_balance
-            label_noise: Probability of flipping the label (for both modes)
+            label_noise: Probability of flipping the label (for both modes). Applied
+                after sampling, so it moves the observed class balance towards 0.5.
             seed: Random seed for reproducibility
         """
         self.mode = mode
@@ -174,13 +177,14 @@ class ClassificationDataGenerator:
             from scipy.optimize import brentq
         except ImportError:
             raise ImportError("scipy is required for auto-calibrating intercept") from None
-        
+
         def balance_error(intercept):
             probs = self._apply_link(linear_pred + intercept)
             return probs.mean() - self.class_balance
 
         try:
-            self.intercept = brentq(balance_error, -20, 20)[0] # brentq returns a tuple (root, info), we want the root as float
+            # brentq returns the root as a float (a tuple only with full_output=True)
+            self.intercept = float(brentq(balance_error, -20, 20))
         except ValueError:
             # If brentq fails, use a reasonable default
             warnings.warn("Could not calibrate intercept precisely. Using approximate value.", stacklevel=2)
@@ -197,6 +201,17 @@ class ClassificationDataGenerator:
 
         for name in self._feature_order:
             spec = self._spec_lookup[name]
+            # Draw the noise first, also for intervened features, so that the random
+            # stream (and thus every other feature's noise) does not depend on interventions
+            noise_gen = spec.noise or GaussianNoise(std=spec.noise_std)
+            noise = noise_gen.sample(n, rng)
+
+            node = self.dag.nodes[name]
+            if node.intervened:
+                # do(feature = value): the fixed value replaces the structural equation,
+                # and descendants are computed from it below
+                features[name] = np.full(n, node.intervention_value, dtype=float)
+                continue
 
             if self.mode == "generative" and y is not None:
                 # Generative mode: class-conditional location
@@ -211,9 +226,7 @@ class ClassificationDataGenerator:
                 parent_value = features[edge.source]
                 value = value + edge.compute_contribution(parent_value)
 
-            # Add noise
-            noise_gen = spec.noise or GaussianNoise(std=spec.noise_std)
-            value = value + noise_gen.sample(n, rng)
+            value = value + noise
 
             # Apply output transform if specified
             if spec.output_transform is not None:
@@ -261,6 +274,7 @@ class ClassificationDataGenerator:
         elif self.link_function == "probit":
             try:
                 from scipy.stats import norm
+
                 return norm.cdf(linear_pred)
             except ImportError:
                 raise ImportError("scipy is required for probit link function") from None
@@ -385,13 +399,8 @@ class ClassificationDataGenerator:
         try:
             rng = np.random.default_rng(random_state) if random_state is not None else self.rng
 
-            # Generate features (intervened nodes will use fixed values)
+            # Intervened features take their fixed value; descendants follow from it
             features = self._generate_features(n, rng, y=None)
-
-            # Override features for nodes that aren't in the DAG
-            # (root nodes with no parents won't be caught by DAG intervention)
-            for name, value in interventions.items():
-                features[name] = np.full(n, value)
 
             # Compute labels using the original intercept
             linear_pred = self._compute_linear_predictor(features)

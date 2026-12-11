@@ -50,6 +50,8 @@ $$
 P(C = k) = \frac{e^{s_k}}{\sum_{l=1}^{K} e^{s_l}}
 $$
 
+If `probabilities` are also given for a child categorical, they act as per-category intercepts: $s_k$ gets an extra term $\log p_k$. The $p_k$ are then the category probabilities when all parent contributions are zero, not the overall prevalence (the softmax is non-linear). A binary treatment with baseline prevalence 10% is `add_categorical_node("T", ["0", "1"], [0.9, 0.1])` plus edges into `T`.
+
 Note that each category $k$ has its own weight $w_{ik}$ and transform $f_{ik}$ per parent, allowing different categories to respond differently to the same parent variable.
 
 **Categorical as parent**: the one-hot encoding (0/1 per category) feeds into downstream nodes, each category-edge with its own weight and transform.
@@ -182,6 +184,13 @@ interventional_data = generator.sample_interventional(
     return_dict=True
 )
 
+# Exact individual effects: the same units (same noise for every node) in several worlds
+worlds = generator.sample_counterfactuals(
+    n=1000,
+    scenarios={"factual": {}, "high": {"X": 2.0}, "low": {"X": 0.0}},
+)
+individual_effect = worlds["high"]["Y"] - worlds["low"]["Y"]
+
 # Also possible with classification data in causal mode
 # be carefull when interpreting the results 
 interventional_data = gen_class.sample_interventional(
@@ -198,18 +207,18 @@ Available transforms: `linear`, `quadratic`, `cubic`, `sigmoid`, `tanh`, `sin`, 
 ```python
 from datagenerator import DAG, PolynomialTransform, CompositeTransform, SigmoidTransform
 
+# One edge per (source, target) pair: adding the same edge twice raises an error.
+# To combine several effects of X on Y, put them in a single transform.
 dag = DAG()
-dag.add_node("X")
-dag.add_node("Y")
 
 # Using string name
-dag.add_edge("X", "Y", weight=1.0, transform="quadratic")
+dag.add_edge("X", "Y1", weight=1.0, transform="quadratic")
 
-# Using transform instance
-dag.add_edge("X", "Y", weight=1.0, transform=PolynomialTransform(degrees=[1, 2, 3]))
+# Using transform instance: Y2 = X + X^2 + X^3 + noise
+dag.add_edge("X", "Y2", weight=1.0, transform=PolynomialTransform(degrees=[1, 2, 3]))
 
-# Composing transforms
-dag.add_edge("X", "Y", weight=1.0, transform=CompositeTransform([
+# Composing transforms: Y3 = sigmoid(0.5 * X^2) + noise
+dag.add_edge("X", "Y3", weight=1.0, transform=CompositeTransform([
     PolynomialTransform(degrees=[2]),
     SigmoidTransform(scale=0.5)
 ]))
@@ -224,7 +233,8 @@ from datagenerator import DAG, GaussianNoise, LaplacianNoise, StudentTNoise, Mix
 
 dag = DAG()
 
-# Using convenience parameters
+# Using convenience parameters: noise_std is the standard deviation for every noise_type
+# (the distribution's scale is derived from it; Student-t needs df > 2)
 dag.add_node("X", noise_std=1.0)  # Gaussian
 dag.add_node("Y", noise_type="laplacian", noise_std=0.5)
 dag.add_node("Z", noise_type="student_t", noise_std=1.0, noise_params={"df": 3})
@@ -242,7 +252,7 @@ print(dag.show_equations())
 
 ```python
 # Requires matplotlib
-gen.dag.plot(figsize=(10, 8), show_weights=True)
+generator.dag.plot(figsize=(10, 8), show_weights=True)
 
 # ASCII representation
 print(gen_class.dag.to_ascii())
@@ -280,3 +290,4 @@ MIT
 ## Known bugs and inconstitencies
 
 - `sample_interventional()` function's return output parameters different for DataGenerator (return_dict) and ClassificationDataGenerator (retrun_dataframe)
+- `DataGenerator.sample()` returns categorical variables as one-hot columns; `get_column_names()` gives these column names. Use `to_dataframe()` for one column per variable.

@@ -716,7 +716,7 @@ For large samples (n > 1000), actual class balance will be very close to target.
 |--------|-------------|
 | `sample(n, return_dict=False)` | Generate n samples |
 | `sample_interventional(n, interventions, return_dict=False)` | Sample with do() |
-| `get_column_names()` | Column names in topological order |
+| `get_column_names()` | Column names of `sample()` output (categoricals one-hot) |
 | `to_dataframe(n)` | Sample as pandas DataFrame |
 
 ### ClassificationDataGenerator Class

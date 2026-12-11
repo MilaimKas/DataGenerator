@@ -275,6 +275,6 @@ def create_random_dag(
             if rng.random() < edge_probability:
                 weight = rng.uniform(weight_range[0], weight_range[1])
                 if use_transform:
-                    transform_fct = np.random.choice(transforms_available)
+                    transform_fct = str(rng.choice(transforms_available))
                 dag.add_edge(names[i], names[j], weight=weight, transform=get_transform(transform_fct))
     return dag
