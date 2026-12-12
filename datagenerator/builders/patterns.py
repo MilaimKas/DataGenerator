@@ -2,10 +2,8 @@
 
 from __future__ import annotations
 
-import numpy as np
-
-from .dag import DAG
-from .transforms import Transform, get_transform, transforms_available
+from datagenerator.components.transforms import Transform
+from datagenerator.core.graph import DAG
 
 
 def create_chain(
@@ -18,14 +16,22 @@ def create_chain(
     """
     Create a chain DAG: X1 -> X2 -> ... -> Xn.
 
-    Args:
-        n_nodes: Number of nodes in the chain
-        weights: Edge weights (length n_nodes - 1)
-        transforms: Edge transforms (length n_nodes - 1)
-        noise_std: Noise standard deviation for all nodes
-        names: Custom node names
+    Parameters
+    ----------
+    n_nodes : int
+        Number of nodes in the chain
+    weights : list[float] | None
+        Edge weights (length n_nodes - 1)
+    transforms : list[str] | list[Transform] | None
+        Edge transforms (length n_nodes - 1)
+    noise_std : float
+        Noise standard deviation for all nodes
+    names : list[str] | None
+        Custom node names
 
-    Returns:
+    Returns
+    -------
+    DAG
         DAG with chain structure
     """
     dag = DAG()
@@ -56,15 +62,24 @@ def create_fork(
 
     This creates confounding between the children.
 
-    Args:
-        n_children: Number of child nodes
-        confounder_name: Name of the confounder node
-        child_names: Names for child nodes
-        weights: Edge weights
-        transforms: Edge transforms
-        noise_std: Noise standard deviation
+    Parameters
+    ----------
+    n_children : int
+        Number of child nodes
+    confounder_name : str
+        Name of the confounder node
+    child_names : list[str] | None
+        Names for child nodes
+    weights : list[float] | None
+        Edge weights
+    transforms : list[str] | list[Transform] | None
+        Edge transforms
+    noise_std : float
+        Noise standard deviation
 
-    Returns:
+    Returns
+    -------
+    DAG
         DAG with fork structure
     """
     dag = DAG()
@@ -93,15 +108,24 @@ def create_collider(
 
     Parents are marginally independent but conditionally dependent given Y.
 
-    Args:
-        n_parents: Number of parent nodes
-        collider_name: Name of the collider node
-        parent_names: Names for parent nodes
-        weights: Edge weights
-        transforms: Edge transforms
-        noise_std: Noise standard deviation
+    Parameters
+    ----------
+    n_parents : int
+        Number of parent nodes
+    collider_name : str
+        Name of the collider node
+    parent_names : list[str] | None
+        Names for parent nodes
+    weights : list[float] | None
+        Edge weights
+    transforms : list[str] | list[Transform] | None
+        Edge transforms
+    noise_std : float
+        Noise standard deviation
 
-    Returns:
+    Returns
+    -------
+    DAG
         DAG with collider structure
     """
     dag = DAG()
@@ -134,17 +158,28 @@ def create_mediator(
 
     Allows studying direct vs indirect effects.
 
-    Args:
-        treatment_name: Name of treatment variable
-        mediator_name: Name of mediator variable
-        outcome_name: Name of outcome variable
-        direct_effect: Weight for X -> Y (direct path)
-        indirect_effect_xm: Weight for X -> M
-        indirect_effect_my: Weight for M -> Y
-        transforms: Dict of transforms for each edge
-        noise_std: Noise standard deviation
+    Parameters
+    ----------
+    treatment_name : str
+        Name of treatment variable
+    mediator_name : str
+        Name of mediator variable
+    outcome_name : str
+        Name of outcome variable
+    direct_effect : float
+        Weight for X -> Y (direct path)
+    indirect_effect_xm : float
+        Weight for X -> M
+    indirect_effect_my : float
+        Weight for M -> Y
+    transforms : dict[str, str | Transform] | None
+        Dict of transforms for each edge
+    noise_std : float
+        Noise standard deviation
 
-    Returns:
+    Returns
+    -------
+    DAG
         DAG with mediation structure
     """
     dag = DAG()
@@ -193,19 +228,32 @@ def create_instrument(
 
     Z is an instrument (affects Y only through X), U is a confounder.
 
-    Args:
-        instrument_name: Name of instrument variable
-        treatment_name: Name of treatment variable
-        outcome_name: Name of outcome variable
-        confounder_name: Name of confounder variable
-        z_x_weight: Weight for Z -> X
-        x_y_weight: Weight for X -> Y (causal effect of interest)
-        u_x_weight: Weight for U -> X (confounding)
-        u_y_weight: Weight for U -> Y (confounding)
-        transforms: Dict of transforms for each edge
-        noise_std: Noise standard deviation
+    Parameters
+    ----------
+    instrument_name : str
+        Name of instrument variable
+    treatment_name : str
+        Name of treatment variable
+    outcome_name : str
+        Name of outcome variable
+    confounder_name : str
+        Name of confounder variable
+    z_x_weight : float
+        Weight for Z -> X
+    x_y_weight : float
+        Weight for X -> Y (causal effect of interest)
+    u_x_weight : float
+        Weight for U -> X (confounding)
+    u_y_weight : float
+        Weight for U -> Y (confounding)
+    transforms : dict[str, str | Transform] | None
+        Dict of transforms for each edge
+    noise_std : float
+        Noise standard deviation
 
-    Returns:
+    Returns
+    -------
+    DAG
         DAG with instrumental variable structure
     """
     dag = DAG()
@@ -231,50 +279,4 @@ def create_instrument(
     )
     dag.add_edge(confounder_name, outcome_name, weight=u_y_weight, transform=transforms.get("U->Y", "linear"))
 
-    return dag
-
-
-def create_random_dag(
-    n_nodes: int,
-    edge_probability: float = 0.3,
-    weight_range: tuple[float, float] = (-1.0, 1.0),
-    noise_std: float = 1.0,
-    seed: int | None = None,
-    node_names: list[str] | None = None,
-    use_transform: bool | None = False,
-) -> DAG:
-    """
-    Create a random DAG with specified number of nodes and edge probability.
-
-    Args:
-        n_nodes: Number of nodes
-        edge_probability: Probability of edge between any ordered pair
-        weight_range: Range for random edge weights
-        noise_std: Noise standard deviation for all nodes
-        seed: Random seed
-        node_names: Custom node names
-        use_transform: True if sample from transform function available list.
-
-    Returns:
-        Random DAG
-    """
-    rng = np.random.default_rng(seed)
-    dag = DAG()
-
-    names = node_names or [f"X{i}" for i in range(n_nodes)]
-
-    for name in names:
-        dag.add_node(name, noise_std=noise_std)
-
-    # default
-    transform_fct = "linear"
-
-    # Only allow edges from earlier to later nodes (ensures acyclicity)
-    for i in range(n_nodes):
-        for j in range(i + 1, n_nodes):
-            if rng.random() < edge_probability:
-                weight = rng.uniform(weight_range[0], weight_range[1])
-                if use_transform:
-                    transform_fct = str(rng.choice(transforms_available))
-                dag.add_edge(names[i], names[j], weight=weight, transform=get_transform(transform_fct))
     return dag

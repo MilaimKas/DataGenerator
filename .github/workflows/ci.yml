@@ -12,24 +12,24 @@ on:
     branches: [main]
 
 jobs:
-#  lint:
-#    name: Lint & format
-#    runs-on: ubuntu-latest
-#    steps:
-#      - uses: actions/checkout@v4
-#      - uses: astral-sh/setup-uv@v5
-#      - run: uv sync --dev
-#      - run: uv run ruff format --check .
-#      - run: uv run ruff check .
+  lint:
+    name: Lint & format
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - run: uv sync --dev
+      - run: uv run ruff format --check datagenerator tests
+      - run: uv run ruff check datagenerator tests
 
-#  typecheck:
-#    name: Type check
-#    runs-on: ubuntu-latest
-#    steps:
-#      - uses: actions/checkout@v4
-#      - uses: astral-sh/setup-uv@v5
-#      - run: uv sync --dev
-#      - run: uv run ty check
+  typecheck:
+    name: Type check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - run: uv sync --dev
+      - run: uv run ty check datagenerator tests
 
 # run  the pytest suite across multiple Python versions to ensure compatibility and correctness
   test:
@@ -41,5 +41,5 @@ jobs:
     steps:
       - uses: actions/checkout@v4 # clone the repository into the runner (ubuntu machine)
       - uses: astral-sh/setup-uv@v5 # install  uv  
-      - run: uv sync --dev --extra full # scipy is needed by the causal-mode tests
+      - run: uv sync --dev # the dev group includes scipy and matplotlib
       - run: uv run pytest --tb=short

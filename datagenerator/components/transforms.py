@@ -286,7 +286,20 @@ class CustomTransform(Transform):
 
 
 def get_transform(name: str, **kwargs) -> Transform:
-    """Get a transform by name with optional parameters."""
+    """Return a transform by name.
+
+    Parameters
+    ----------
+    name : str
+        One of ``transforms_available`` (e.g. "quadratic", "tanh", "exp").
+    **kwargs
+        Parameters passed to the transform's constructor (where it takes any).
+
+    Returns
+    -------
+    Transform
+        The transform instance.
+    """
     factories: dict[str, Callable[[], Transform]] = {
         "linear": lambda: IdentityTransform(),
         "identity": lambda: IdentityTransform(),

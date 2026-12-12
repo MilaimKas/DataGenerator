@@ -15,48 +15,56 @@ DataGenerator is a Python package for generating synthetic data from Directed Ac
 
 ```
 datagenerator/
-├── __init__.py          # Public API exports
-├── noise.py             # NoiseGenerator hierarchy
-├── transforms.py        # Transform classes + get_transform() factory
-├── dag.py               # Edge, Node, DAG classes
-├── generator.py         # DataGenerator class
-├── classification.py    # FeatureSpec, ClassificationDataGenerator
-└── patterns.py          # Utility functions for common DAG patterns
+├── __init__.py              # Public API exports
+├── core/
+│   ├── mechanisms.py        # ParentTerm, ContinuousMechanism, CategoricalMechanism (a node's equation)
+│   ├── graph.py             # Node, DAG: structure, topological order, interventions
+│   ├── edges.py             # validation of add_edge arguments -> ParentTerm(s)
+│   └── sampler.py           # DataGenerator: sample, sample_interventional, sample_counterfactuals
+├── components/
+│   ├── noise.py             # NoiseGenerator hierarchy, noise_from_std
+│   └── transforms.py        # Transform classes + get_transform() factory
+├── builders/
+│   ├── patterns.py          # create_chain/fork/collider/mediator/instrument
+│   ├── random.py            # create_random_dag, create_random_classification
+│   └── classification.py    # FeatureSpec, ClassificationDataGenerator (a DAG with target y)
+└── display/
+    ├── text.py              # describe, show_equations, to_ascii
+    └── plot.py              # plot_dag (matplotlib)
 ```
+
+See `documentation.md` for the architecture and design decisions.
 
 ## Architecture
 
-1. **Noise Distributions** (`noise.py`): `NoiseGenerator`, `GaussianNoise`, `UniformNoise`, `LaplacianNoise`, `StudentTNoise`, `MixtureNoise`
-
-2. **Transformations** (`transforms.py`): `IdentityTransform`, `PolynomialTransform`, `SigmoidTransform`, `TanhTransform`, `SinusoidalTransform`, etc. Use `get_transform(name)` factory for convenience.
-
-3. **DAG Structure** (`dag.py`): `DAG`, `Node`, `Edge` - Core graph representation with topological ordering, cycle detection, and intervention support
-
-4. **Data Generation**:
-   - `generator.py`: `DataGenerator` - Samples from DAG structural equations
-   - `classification.py`: `ClassificationDataGenerator`, `FeatureSpec` - Specialized for classification with two modes:
-     - `generative`: Y sampled first, then X|Y (class-conditional features)
-     - `causal`: X sampled first, then Y|X via link function
-
-5. **Utility Functions** (`patterns.py`): `create_chain()`, `create_fork()`, `create_collider()`, `create_mediator()`, `create_instrument()`, `create_random_dag()`
+- Each node owns a **mechanism** (its structural equation). The DAG stores no edge list:
+  a node's parents are the parents of its mechanism's terms.
+- `DataGenerator.simulate` draws every node's noise **before** checking for an
+  intervention, so the random stream is identical across interventions. This is what
+  makes `sample_counterfactuals` exact; keep it that way when adding mechanisms.
+- Categorical values are integer codes internally, `pd.Categorical` in output DataFrames.
+  Categoricals are sampled by Gumbel-max (logit) or a latent threshold (probit, binary only).
+- `ClassificationDataGenerator` only builds a DAG and delegates to `DataGenerator`;
+  label noise is a categorical -> categorical edge `y_clean -> y`.
 
 ## Commands
 
 ```bash
-# Activate virtual environment
-source .venv/bin/activate
-
-# Run in Python REPL
-python -c "from datagenerator import DAG, DataGenerator; dag = DAG(); dag.add_node('X'); dag.add_node('Y'); dag.add_edge('X', 'Y', weight=1.0); gen = DataGenerator(dag); print(gen.sample(10))"
+uv sync --dev                       # dev group includes scipy and matplotlib
+uv run pytest                       # tests with coverage
+uv run ruff check datagenerator tests && uv run ruff format --check datagenerator tests
+uv run ty check datagenerator tests
 ```
 
 ## Dependencies
 
-- **Required**: `numpy`,  `pandas`
-- **Optional**: `matplotlib` (for `DAG.plot()`, `ClassificationDataGenerator.plot_dag()`), `scipy` (for `ClassificationDataGenerator` intercept calibration and probit link)
+- **Required**: `numpy`, `pandas`
+- **Optional** (`full` extra): `matplotlib` (plots), `scipy` (probit link, intercept calibration)
+- Docstrings follow the NumPy convention (enforced by ruff).
 
 ## Key Patterns
 
 - DAG methods return `self` for method chaining: `dag.add_node("X").add_node("Y").add_edge("X", "Y")`
 - Transforms can be specified by name string or instance: `transform="quadratic"` or `transform=PolynomialTransform(degrees=[2])`
-- Interventions are temporary with `sample_interventional()` or persistent with `dag.intervene()`
+- Interventions are temporary with `sample_interventional()` / `sample_counterfactuals()` or persistent with `dag.intervene()`
+- Every sampling method returns a pandas DataFrame

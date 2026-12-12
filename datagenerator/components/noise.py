@@ -108,3 +108,55 @@ class MixtureNoise(NoiseGenerator):
         """Return concise mathematical notation for Mixture noise."""
         comp_strs = [c.math_notation().replace("ε ~ ", "") for c in self.components]
         return f"ε ~ Mixture({', '.join(comp_strs)})"
+
+
+def noise_from_std(noise_type: str, noise_std: float, noise_params: dict[str, float]) -> NoiseGenerator:
+    """Build a noise generator whose standard deviation is ``noise_std``.
+
+    Parameters
+    ----------
+    noise_type : {"gaussian", "uniform", "laplacian", "student_t"}
+        Noise family.
+    noise_std : float
+        Target standard deviation.
+    noise_params : dict
+        Extra parameters: ``mean`` (Gaussian), ``loc`` (Laplace), ``df`` (Student-t),
+        or both ``low`` and ``high`` (uniform, overriding ``noise_std``).
+
+    Returns
+    -------
+    NoiseGenerator
+        Generator with the requested standard deviation.
+
+    Raises
+    ------
+    ValueError
+        For a negative ``noise_std``, a spread given twice, half a uniform range,
+        Student-t with ``df <= 2`` (infinite variance), or an unknown family.
+    """
+    if noise_std < 0:
+        raise ValueError(f"noise_std must be non-negative, got {noise_std}")
+    if {"std", "scale"} & set(noise_params):
+        raise ValueError("Give the spread through noise_std, not as 'std'/'scale' in noise_params.")
+    if noise_type == "gaussian":
+        return GaussianNoise(std=noise_std, **noise_params)
+    if noise_type == "uniform":
+        if "low" in noise_params or "high" in noise_params:
+            if not {"low", "high"} <= set(noise_params):
+                raise ValueError("Uniform noise needs both 'low' and 'high' in noise_params, or neither.")
+            return UniformNoise(**noise_params)
+        half_width = noise_std * np.sqrt(3.0)  # Uniform(-a, a) has variance a^2 / 3
+        return UniformNoise(low=-half_width, high=half_width)
+    if noise_type == "laplacian":
+        return LaplacianNoise(scale=noise_std / np.sqrt(2.0), **noise_params)  # variance 2 b^2
+    if noise_type == "student_t":
+        degrees_of_freedom = noise_params.get("df", StudentTNoise.df)
+        if degrees_of_freedom <= 2:
+            raise ValueError(
+                f"Student-t noise with df={degrees_of_freedom} has no finite variance, so noise_std is "
+                "undefined. Use df > 2, or pass noise=StudentTNoise(df=..., scale=...) directly."
+            )
+        # scale * t_df has variance scale^2 * df / (df - 2)
+        scale = noise_std * np.sqrt((degrees_of_freedom - 2) / degrees_of_freedom)
+        return StudentTNoise(scale=scale, **noise_params)
+    raise ValueError(f"Unknown noise type: {noise_type}")

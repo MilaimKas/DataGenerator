@@ -1,35 +1,23 @@
-"""
-DataGenerator - Synthetic data generation using DAG-based structural causal models.
+"""DataGenerator: synthetic data from structural causal models.
 
-Example usage:
-    >>> from datagenerator import DAG, DataGenerator
-    >>> dag = DAG()
-    >>> dag.add_node("X", noise_std=1.0)
-    >>> dag.add_node("Z", noise_std=0.5)  # Confounder
-    >>> dag.add_node("Y", noise_std=0.5)
-    >>> dag.add_edge("Z", "X", weight=0.8)
-    >>> dag.add_edge("Z", "Y", weight=0.6)
-    >>> dag.add_edge("X", "Y", weight=1.0, transform="quadratic")
-    >>> generator = DataGenerator(dag)
-    >>> data = generator.sample(n=1000)
+Every node of a DAG owns a structural equation (its mechanism); ``DataGenerator``
+samples observational, interventional and counterfactual data from it.
+
+Examples
+--------
+>>> from datagenerator import DAG, DataGenerator
+>>> dag = DAG().add_node("Z").add_node("X", noise_std=0.5).add_node("Y", noise_std=0.5)
+>>> _ = dag.add_edge("Z", "X", weight=0.8).add_edge("Z", "Y", weight=0.6)
+>>> _ = dag.add_edge("X", "Y", transform="quadratic")
+>>> data = DataGenerator(dag, seed=0).sample(1000)
+>>> list(data.columns)
+['Z', 'X', 'Y']
 """
 
-from .categorical import (
-    CategoricalNodeInfo,
-)
-from .classification import (
-    ClassificationDataGenerator,
-    FeatureSpec,
-)
-from .dag import (
-    DAG,
-    Edge,
-    Node,
-)
-from .generator import (
-    DataGenerator,
-)
-from .noise import (
+from .builders.classification import ClassificationDataGenerator, FeatureSpec
+from .builders.patterns import create_chain, create_collider, create_fork, create_instrument, create_mediator
+from .builders.random import create_random_classification, create_random_dag
+from .components.noise import (
     GaussianNoise,
     LaplacianNoise,
     MixtureNoise,
@@ -37,15 +25,7 @@ from .noise import (
     StudentTNoise,
     UniformNoise,
 )
-from .patterns import (
-    create_chain,
-    create_collider,
-    create_fork,
-    create_instrument,
-    create_mediator,
-    create_random_dag,
-)
-from .transforms import (
+from .components.transforms import (
     CompositeTransform,
     CustomTransform,
     ExponentialTransform,
@@ -60,18 +40,18 @@ from .transforms import (
     Transform,
     get_transform,
 )
+from .core.graph import DAG, Node
+from .core.mechanisms import CategoricalMechanism, ContinuousMechanism, ParentTerm
+from .core.sampler import DataGenerator
 
 __all__ = [
     "DAG",
-    # Categorical
-    "CategoricalNodeInfo",
+    "CategoricalMechanism",
     "ClassificationDataGenerator",
     "CompositeTransform",
+    "ContinuousMechanism",
     "CustomTransform",
-    # Generators
     "DataGenerator",
-    # DAG
-    "Edge",
     "ExponentialTransform",
     "FeatureSpec",
     "GaussianNoise",
@@ -80,8 +60,8 @@ __all__ = [
     "LogTransform",
     "MixtureNoise",
     "Node",
-    # Noise
     "NoiseGenerator",
+    "ParentTerm",
     "PolynomialTransform",
     "ReLUTransform",
     "SigmoidTransform",
@@ -89,15 +69,14 @@ __all__ = [
     "StudentTNoise",
     "TanhTransform",
     "ThresholdTransform",
-    # Transforms
     "Transform",
     "UniformNoise",
-    # Patterns
     "create_chain",
     "create_collider",
     "create_fork",
     "create_instrument",
     "create_mediator",
+    "create_random_classification",
     "create_random_dag",
     "get_transform",
 ]

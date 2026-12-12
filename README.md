@@ -17,45 +17,53 @@ I am mainly using this package to create data sets where the following propertie
 
 I then use the dataset to test causal inference methods or ML models and for didacting purposes.
 
-The structured equations orginating from the DAG have the general form:
+Every node of the DAG owns a structural equation (its *mechanism*). A continuous node has the general form:
 
 $$
-node_{j} = \sum^{parents}_{i} w_{ij} f_{ij}(node_{i}, \, \{p\}_{ij}) + \epsilon_{j}(\{n\}_{j})
+node_{j} = g_j\Big(\sum^{parents}_{i} w_{ij} f_{ij}(node_{i}, \, \{p\}_{ij}) + \epsilon_{j}(\{n\}_{j})\Big)
 $$
 
 where:
 - $w_{ij}$ is the weight of the edge between the parent node i and the node j
-- $f_{ij}$ is a function of node i with a set of parameterss $\{p\}_{ij}$. It described the type of relation between node i and node j.
+- $f_{ij}$ is a function of node i with a set of parameters $\{p\}_{ij}$. It describes the type of relation between node i and node j.
 - $\epsilon_{j}$ is a distribution with a set of parameters $\{n\}_{j}$. It describes the underlying noise distribution of node j.
+- $g_j$ is an optional output transform (identity by default).
 
-Different type of function/transform are available (see bellow).
+Different types of function/transform are available (see below).
 
 ### Categorical variables
 
-Categorical variables are expanded into one-hot sub-nodes (one per category).
-
-**Root categorical** (no parents): sampled from a multinomial distribution with user-defined probabilities:
+A categorical node computes a score for each category $k$: a baseline (intercept) plus the parent terms,
 
 $$
-C \sim \text{Multinomial}(p_1, p_2, \ldots, p_K)
-$$
-
-**Child categorical** (has parents): a latent score is computed for each category $k$ from the parent contributions, then a softmax converts scores to probabilities:
-
-$$
-s_k = \sum^{parents}_{i} w_{ik} f_{ik}(node_{i}, \, \{p\}_{ik})
+s_k = \log p_k + \sum^{parents}_{i} w_{ik} f_{ik}(node_{i})
 $$
 
 $$
 P(C = k) = \frac{e^{s_k}}{\sum_{l=1}^{K} e^{s_l}}
 $$
 
-If `probabilities` are also given for a child categorical, they act as per-category intercepts: $s_k$ gets an extra term $\log p_k$. The $p_k$ are then the category probabilities when all parent contributions are zero, not the overall prevalence (the softmax is non-linear). A binary treatment with baseline prevalence 10% is `add_categorical_node("T", ["0", "1"], [0.9, 0.1])` plus edges into `T`.
+- **Root categorical** (no parents): $P(C=k) = p_k$, the given `probabilities`.
+- **Child categorical**: the $p_k$ are the category probabilities when all parent terms are zero, not the overall prevalence (the softmax is non-linear). Without `probabilities` the baseline is uniform. A binary treatment with baseline prevalence 10% is `add_categorical_node("T", ["0", "1"], [0.9, 0.1])` plus edges into `T`.
+- **Categorical parent**: enters through the indicator $1[\text{parent} = c]$, with one weight per category; categories without a weight are the reference.
+- Categorical → categorical edges take a weight table `weights={parent_category: {category: w}}`.
+- Binary nodes can use `link="probit"`: $P(C=1) = \Phi(s_1 - s_0)$ with baseline $\Phi^{-1}(p_1)$.
 
-Note that each category $k$ has its own weight $w_{ik}$ and transform $f_{ik}$ per parent, allowing different categories to respond differently to the same parent variable.
+Categories are sampled with the Gumbel-max trick, $C = \arg\max_k (s_k + G_k)$ with $G_k \sim \text{Gumbel}(0, 1)$, which is exactly the softmax distribution and gives counterfactuals that do not depend on the order of the categories.
 
-**Categorical as parent**: the one-hot encoding (0/1 per category) feeds into downstream nodes, each category-edge with its own weight and transform.
+## Package structure
 
+```
+datagenerator/
+├── core/          the structural causal model
+│   ├── mechanisms.py   a node's equation: ParentTerm, ContinuousMechanism, CategoricalMechanism
+│   ├── graph.py        DAG and Node: structure, topological order, interventions
+│   ├── edges.py        validation of edge arguments -> terms
+│   └── sampler.py      DataGenerator: observational, interventional, counterfactual samples
+├── components/    noise distributions and transforms
+├── builders/      patterns (chain, fork, ...), random models, classification
+└── display/       describe / show_equations / to_ascii, matplotlib plot
+```
 
 ## Installation
 
@@ -63,7 +71,7 @@ Note that each category $k$ has its own weight $w_{ik}$ and transform $f_{ik}$ p
 pip install .
 ```
 
-For full functionality (plotting, probit link):
+For full functionality (plotting, probit link, intercept calibration):
 
 ```bash
 pip install ".[full]"
@@ -83,29 +91,23 @@ dag.add_node("X", noise_std=0.5)
 dag.add_node("Y", noise_std=0.5)
 dag.add_edge("Z", "X", weight=0.8)
 dag.add_edge("Z", "Y", weight=0.6)
-dag.add_edge("X", "Y", weight=1.0, transform="quadratic") # quadratic relationship between X and Y
+dag.add_edge("X", "Y", weight=1.0, transform="quadratic")  # quadratic relationship between X and Y
 
-# add categorical variable
-dag.add_categorical_node('cat', categories=['A', 'B', 'C'])
-# add edge from continuous to categorical variable (per-category weights and transforms)
-dag.add_edge('X', 'cat',
-             weights={'A': 0.8, 'B': -0.3, 'C': 0.0},
-             transforms={'A':'linear', 'B':'linear', 'C':'exponential'}) # exponential relationship between X and category C
+# Categorical variable with a continuous parent (per-category weights and transforms)
+dag.add_categorical_node("cat", categories=["A", "B", "C"])
+dag.add_edge("X", "cat", weights={"A": 0.8, "B": -0.3, "C": 0.5}, transforms={"C": "exponential"})
 
-# Generate data
+# Generate data: a DataFrame with one column per node (categoricals as pandas Categorical)
 generator = DataGenerator(dag, seed=42)
 data = generator.sample(n=1000)
-
-# Or as a dictionary
-data_dict = generator.sample(n=1000, return_dict=True)
 ```
 
 ### Classification Data
 
 ```python
-from datagenerator import ClassificationDataGenerator, FeatureSpec
+from datagenerator import ClassificationDataGenerator, FeatureSpec, create_random_classification
 
-# Generative mode: control class balance directly
+# Generative mode (y -> X): control class balance directly
 gen_class = ClassificationDataGenerator(
     mode="generative",
     class_balance=0.1,  # 10% positive class
@@ -116,23 +118,26 @@ gen_class = ClassificationDataGenerator(
                     output_transform="tanh", noise_std=0.5),
     ],
     n_noise_features=3,
-    seed=42
+    label_noise=0.05,  # 5% of labels flipped
+    seed=42,
 )
-X, y = gen_class.generate_batch(1000)
-gen_class.plot_dag()
+data = gen_class.sample(1000)        # DataFrame: features and y
+X, y = gen_class.generate_batch(1000)  # arrays
 
-# Or generate randomly configured data
-gen_class = ClassificationDataGenerator.from_random(
+# Causal mode (X -> y): the intercept is calibrated to reach class_balance
+gen_causal = create_random_classification(
     n_features=10,
     n_informative=6,
     n_direct_to_y=3,
     connectivity=0.4,
     class_balance=0.2,
     mode="causal",
-    seed=42
+    seed=42,
 )
-X, y = gen_class.generate_batch(1000)
+X, y = gen_causal.generate_batch(1000)
 ```
+
+The classifier is a DAG with a target node `y` (and `y_clean` when there is label noise: the clean label causes the observed one), sampled by the same engine as any DAG. Interventions and counterfactuals therefore work in both modes.
 
 ### Common DAG Patterns
 
@@ -149,10 +154,10 @@ from datagenerator import (
 # Chain: X0 -> X1 -> X2
 chain = create_chain(n_nodes=3)
 
-# Fork (confounder): Z -> X, Z -> Y
+# Fork (confounder): Z -> X0, Z -> X1
 fork = create_fork(n_children=2)
 
-# Collider: X -> Y, Z -> Y
+# Collider: X0 -> Y, X1 -> Y
 collider = create_collider(n_parents=2)
 
 # Mediation: X -> M -> Y and X -> Y
@@ -165,7 +170,7 @@ iv = create_instrument(x_y_weight=2.0)
 random_dag = create_random_dag(n_nodes=5, edge_probability=0.4, seed=42)
 ```
 
-### Interventions (do-calculus)
+### Interventions (do-calculus) and counterfactuals
 
 ```python
 from datagenerator import DAG, DataGenerator
@@ -177,12 +182,8 @@ dag.add_edge("X", "Y", weight=1.0)
 
 generator = DataGenerator(dag, seed=42)
 
-# Sample with intervention do(X=2)
-interventional_data = generator.sample_interventional(
-    n=1000,
-    interventions={"X": 2.0},
-    return_dict=True
-)
+# Sample with intervention do(X=2); the DAG is left unchanged
+interventional_data = generator.sample_interventional(n=1000, interventions={"X": 2.0})
 
 # Exact individual effects: the same units (same noise for every node) in several worlds
 worlds = generator.sample_counterfactuals(
@@ -191,18 +192,13 @@ worlds = generator.sample_counterfactuals(
 )
 individual_effect = worlds["high"]["Y"] - worlds["low"]["Y"]
 
-# Also possible with classification data in causal mode
-# be carefull when interpreting the results 
-interventional_data = gen_class.sample_interventional(
-    n=1000,
-    interventions={"f1": 2.0},
-    return_dataframe=True
-)
+# Also possible with classification data
+interventional_data = gen_class.sample_interventional(n=1000, interventions={"f1": 2.0})
 ```
 
 ### Non-linear Transforms
 
-Available transforms: `linear`, `quadratic`, `cubic`, `sigmoid`, `tanh`, `sin`, `exp`, `log`, `relu`, `leaky_relu`, `threshold`
+Available transforms: `linear`, `quadratic`, `cubic`, `polynomial`, `sigmoid`, `tanh`, `sin`, `exp`, `log`, `relu`, `leaky_relu`, `threshold`
 
 ```python
 from datagenerator import DAG, PolynomialTransform, CompositeTransform, SigmoidTransform
@@ -229,7 +225,7 @@ print(dag.show_equations())
 ### Noise Distributions
 
 ```python
-from datagenerator import DAG, GaussianNoise, LaplacianNoise, StudentTNoise, MixtureNoise
+from datagenerator import DAG, GaussianNoise, LaplacianNoise, MixtureNoise
 
 dag = DAG()
 
@@ -259,22 +255,24 @@ print(gen_class.dag.to_ascii())
 
 # Detailed description
 print(dag.describe())
+print(gen_class.describe())
 
-# display structural equations (both for DataGenerator and ClassificationDataGenerator)
+# Structural equations (both for DataGenerator and ClassificationDataGenerator)
 print(gen_class.show_equations())
 print(generator.show_equations())
 
-# For ClassificationDataGenerator
-gen_class.plot_dag()
+# ClassificationDataGenerator: the label node(s) are highlighted
+gen_class.plot()
 ```
 
 ## Features
 
-- **Flexible DAG construction** with automatic cycle detection
+- **Flexible DAG construction** with automatic cycle detection and validated edge arguments
+- **Continuous and categorical nodes**, including categorical -> categorical edges and a probit link
 - **Multiple noise distributions**: Gaussian, Uniform, Laplacian, Student's t, Mixture
 - **Non-linear edge transformations**: polynomial, sigmoid, tanh, sinusoidal, exponential, log, ReLU, threshold
-- **Interventional sampling** for causal inference experiments
-- **Classification data generation** with generative or causal modes
+- **Interventional and counterfactual sampling** for causal inference experiments
+- **Classification data generation** with generative or causal modes and label noise
 - **Common DAG patterns**: chain, fork, collider, mediator, instrumental variable
 - **Visualization** with matplotlib or ASCII
 
@@ -284,14 +282,10 @@ MIT
 
 ## Next Steps
 
-- Add free text variable support
-- Add categorical-to-categorical edge support
+- Interactions between parents (multi-parent terms) and noise whose scale depends on the parents
+- Ground-truth quantities for benchmarking: E[Y | X], Var(Y | X), average and individual effects
+- Free text variables generated from a latent "semantic state"
 
 ## Known limitations
 
 - **No feedback loops.** A structural causal model on a DAG is acyclic by construction, so X → Y → X cannot be expressed. There are two standard ways around this, neither implemented: unroll the loop in time (X_t → Y_t → X_{t+1}, which stays acyclic and yields time series), or solve the cyclic equations x = f(x) + ε for an equilibrium (needs a unique fixed point; in the linear case I − B must be invertible, and fixed-point iteration converges only if the spectral radius of B is below 1).
-
-## Known bugs and inconsistencies
-
-- `sample_interventional()` function's return output parameters different for DataGenerator (return_dict) and ClassificationDataGenerator (retrun_dataframe)
-- `DataGenerator.sample()` returns categorical variables as one-hot columns; `get_column_names()` gives these column names. Use `to_dataframe()` for one column per variable.
