@@ -57,7 +57,6 @@ class DAG:
     def __init__(self) -> None:
         """Create an empty graph."""
         self.nodes: dict[str, Node] = {}
-        self._topological_order: list[str] | None = None
 
     # ------------------------------------------------------------------ nodes
 
@@ -99,7 +98,6 @@ class DAG:
         if isinstance(output_transform, str):
             output_transform = get_transform(output_transform)
         self.nodes[name] = Node(name, ContinuousMechanism(noise=noise, output_transform=output_transform))
-        self._topological_order = None
         return self
 
     def add_categorical_node(
@@ -134,7 +132,6 @@ class DAG:
         self._check_new_name(name)
         mechanism = CategoricalMechanism(categories=list(categories), probabilities=probabilities, link=link)
         self.nodes[name] = Node(name, mechanism)
-        self._topological_order = None
         return self
 
     def is_categorical(self, name: str) -> bool:
@@ -210,25 +207,22 @@ class DAG:
             self, source, target, weight, transform, transform_params or {}, weights, transforms
         )
 
-        created = [name for name in (source, target) if name not in self.nodes]
-        for name in created:
-            self.add_node(name)
+        # A node created here has no other edges, so it can never be part of a cycle
+        for name in (source, target):
+            if name not in self.nodes:
+                self.add_node(name)
         mechanism = self.nodes[target].mechanism
         for category, terms in terms_by_category.items():
             for term in terms:
                 mechanism.add_term(term, category)
 
-        self._topological_order = None
         try:
             self.topological_order()
         except ValueError as error:
-            # Roll back: remove the new terms and any node created for this edge
+            # Roll back: remove the terms just added
             for category, terms in terms_by_category.items():
                 for term in terms:
                     mechanism.remove_term(term, category)
-            for name in created:
-                del self.nodes[name]
-            self._topological_order = None
             raise ValueError(f"Adding edge {source} -> {target} would create a cycle.") from error
         return self
 
@@ -248,15 +242,15 @@ class DAG:
         return [child for child in self.nodes if name in self.parents(child)]
 
     def topological_order(self) -> list[str]:
-        """Return the nodes ordered parents-first (Kahn's algorithm, cached).
+        """Return the nodes ordered parents-first (Kahn's algorithm).
+
+        Recomputed on every call, so it always reflects the current terms.
 
         Raises
         ------
         ValueError
             If the graph contains a cycle.
         """
-        if self._topological_order is not None:
-            return self._topological_order
         parents = {name: self.parents(name) for name in self.nodes}
         remaining_parents = {name: len(parent_list) for name, parent_list in parents.items()}
         children: dict[str, list[str]] = {name: [] for name in self.nodes}
@@ -275,7 +269,6 @@ class DAG:
                     queue.append(child)
         if len(order) != len(self.nodes):
             raise ValueError("Graph contains a cycle.")
-        self._topological_order = order
         return order
 
     # ---------------------------------------------------------- interventions

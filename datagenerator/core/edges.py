@@ -72,8 +72,13 @@ def build_edge_terms(
         _check_categories(weights, source_mechanism.categories, source)
         return {
             None: [
-                ParentTerm(source, w, parent_category=c, parent_category_code=source_mechanism.code_of(c))
-                for c, w in weights.items()
+                ParentTerm(
+                    source,
+                    weight,
+                    parent_category=category,
+                    parent_category_code=source_mechanism.code_of(category),
+                )
+                for category, weight in weights.items()
             ]
         }
 
@@ -82,8 +87,8 @@ def build_edge_terms(
         _check_categories(weights, target_mechanism.categories, target)
         _check_categories(transforms, list(weights), f"{target} (categories with a weight)")
         return {
-            c: [ParentTerm(source, w, _resolve_transform(transforms.get(c), transform_params))]
-            for c, w in weights.items()
+            category: [ParentTerm(source, weight, _resolve_transform(transforms.get(category), transform_params))]
+            for category, weight in weights.items()
         }
 
     # categorical -> categorical: weights[parent_category][target_category]
@@ -94,11 +99,13 @@ def build_edge_terms(
         if not isinstance(row, dict):
             raise ValueError("Categorical -> categorical edges need `weights={parent_category: {category: w}}`.")
         _check_categories(row, target_mechanism.categories, target)
-        for category, w in row.items():
+        for category, weight in row.items():
             code = source_mechanism.code_of(parent_category)
             terms.setdefault(category, []).append(
-                ParentTerm(source, w, parent_category=parent_category, parent_category_code=code)
+                ParentTerm(source, weight, parent_category=parent_category, parent_category_code=code)
             )
+    if not terms:
+        raise ValueError(f"Edge {source} -> {target} needs at least one weight in `weights`.")
     return terms
 
 

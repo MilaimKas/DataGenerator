@@ -1,6 +1,6 @@
 """Tests of ClassificationDataGenerator, built on the core DAG."""
 
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
 import pytest
@@ -35,8 +35,61 @@ def test_causal_mode_calibrates_intercept(link_function: str) -> None:
 
 
 def test_explicit_intercept_is_used() -> None:
-    """With intercept 0 and f1 ~ N(0, 2), P(y=1) is 0.5 by symmetry."""
-    assert build_causal(intercept=0.0).sample(100_000)["y"].mean() == pytest.approx(0.5, abs=0.01)
+    """P(y=1) = mean sigmoid(b + f1), with the sign of b respected."""
+    generator = build_causal(intercept=-1.0)
+    data = generator.sample(200_000)
+    expected = np.mean(1 / (1 + np.exp(-(-1.0 + data["f1"]))))
+    assert data["y"].mean() == pytest.approx(expected, abs=0.005)
+
+
+@pytest.mark.parametrize(
+    ("link_function", "weight", "balance"), [("probit", 10.0, 0.9), ("logistic", 50.0, 0.1), ("logistic", 50.0, 0.99)]
+)
+def test_calibration_with_large_weights(
+    link_function: Literal["logistic", "probit"], weight: float, balance: float
+) -> None:
+    """Large weights need large intercepts: calibration reaches the target without saturating."""
+    generator = ClassificationDataGenerator(
+        mode="causal",
+        class_balance=balance,
+        link_function=link_function,
+        feature_specs=[FeatureSpec("f0", weight_to_y=weight)],
+        seed=0,
+    )
+    assert generator.sample(100_000)["y"].mean() == pytest.approx(balance, abs=0.01)
+
+
+def test_extreme_intercept_keeps_feature_effect() -> None:
+    """With intercept 40, a unit with eta = -45 still has P(y=1) = sigmoid(-5), not 1."""
+    generator = ClassificationDataGenerator(
+        mode="causal", intercept=40.0, feature_specs=[FeatureSpec("f0", weight_to_y=1.0)], seed=0
+    )
+    data = generator.sample_interventional(100_000, {"f0": -45.0})
+    assert data["y"].mean() == pytest.approx(1 / (1 + np.exp(5.0)), abs=0.002)
+
+
+def test_intervention_on_label_accepts_integer_class() -> None:
+    """do(y_clean=1) with an int sets the true class; features follow in generative mode."""
+    generator = ClassificationDataGenerator(
+        label_noise=0.2, feature_specs=[FeatureSpec("f0", loc_by_class=(0.0, 3.0))], seed=0
+    )
+    data = generator.sample_interventional(50_000, {generator.clean_label: 1})
+    assert data["f0"].mean() == pytest.approx(3.0, abs=0.02)
+    assert data["y"].mean() == pytest.approx(0.8, abs=0.01)
+
+
+def test_reserved_feature_names_raise() -> None:
+    """Features cannot be named like the target or the noise features."""
+    with pytest.raises(ValueError, match="reserved"):
+        ClassificationDataGenerator(feature_specs=[FeatureSpec("y")])
+    with pytest.raises(ValueError, match="reserved"):
+        ClassificationDataGenerator(feature_specs=[FeatureSpec("noise_0")], n_noise_features=1)
+
+
+def test_feature_columns_follow_specification_order() -> None:
+    """Columns are in specification order, not topological order."""
+    specs = [FeatureSpec("a"), FeatureSpec("b", parents=["c"]), FeatureSpec("c")]
+    assert ClassificationDataGenerator(feature_specs=specs, seed=0).feature_names == ["a", "b", "c"]
 
 
 def test_intervention_propagates_to_descendants() -> None:
@@ -56,14 +109,16 @@ def test_counterfactual_features_are_aligned() -> None:
 
 
 def test_label_noise_flips_with_given_probability() -> None:
-    """Observed balance is p(1 - e) + (1 - p) e; y is the noisy label."""
+    """P(y != y_clean | y_clean) = e for both classes; observed balance is p(1 - e) + (1 - p) e."""
     generator = ClassificationDataGenerator(
-        class_balance=0.1, label_noise=0.1, feature_specs=[FeatureSpec("f0", loc_by_class=(0.0, 1.0))], seed=0
+        class_balance=0.3, label_noise=0.1, feature_specs=[FeatureSpec("f0", loc_by_class=(0.0, 1.0))], seed=0
     )
-    assert generator.sample(200_000)["y"].mean() == pytest.approx(0.1 * 0.9 + 0.9 * 0.1, abs=0.005)
-    clean = generator.generator.sample(200_000)
-    flipped = clean["y"].astype(str) != clean["y_clean"].astype(str)
-    assert flipped.mean() == pytest.approx(0.1, abs=0.005)
+    assert generator.sample(200_000)["y"].mean() == pytest.approx(0.3 * 0.9 + 0.7 * 0.1, abs=0.005)
+    both = generator.generator.sample(400_000)
+    for clean_class in ("0", "1"):
+        rows = both["y_clean"] == clean_class
+        flipped = both["y"][rows].astype(str) != clean_class
+        assert flipped.mean() == pytest.approx(0.1, abs=0.005)
 
 
 def test_generate_batch_shapes() -> None:

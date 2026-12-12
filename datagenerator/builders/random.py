@@ -11,7 +11,7 @@ from datagenerator.core.graph import DAG
 
 from .classification import ClassificationDataGenerator, FeatureSpec
 
-DEFAULT_RANDOM_TRANSFORMS = ["quadratic", "tanh", "sigmoid", "relu"]
+DEFAULT_RANDOM_TRANSFORMS: tuple[str, ...] = ("quadratic", "tanh", "sigmoid", "relu")
 
 
 def create_random_dag(
@@ -56,7 +56,7 @@ def create_random_dag(
         for j in range(i + 1, n_nodes):
             if rng.random() < edge_probability:
                 weight = rng.uniform(*weight_range)
-                transform = str(rng.choice(transforms_available)) if use_transform else "linear"
+                transform = str(rng.choice(list(transforms_available))) if use_transform else "linear"
                 dag.add_edge(names[i], names[j], weight=weight, transform=get_transform(transform))
     return dag
 
@@ -149,7 +149,7 @@ def create_random_classification(
     if n_direct_to_y > n_informative:
         raise ValueError("n_direct_to_y cannot exceed n_informative")
     rng = np.random.default_rng(seed)
-    transforms = available_transforms or DEFAULT_RANDOM_TRANSFORMS
+    transforms = list(available_transforms or DEFAULT_RANDOM_TRANSFORMS)
     names = [f"f{i}" for i in range(n_informative)]
     direct_to_y = set(rng.choice(n_informative, size=n_direct_to_y, replace=False).tolist())
 

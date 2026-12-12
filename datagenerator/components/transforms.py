@@ -4,11 +4,12 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from typing import Any
 
 import numpy as np
 
 # list of available transform functions
-transforms_available = [
+transforms_available: tuple[str, ...] = (
     "linear",
     "identity",
     "quadratic",
@@ -25,7 +26,7 @@ transforms_available = [
     "leaky_relu",
     "threshold",
     "step",
-]
+)
 
 
 class Transform:
@@ -62,27 +63,32 @@ class PolynomialTransform(Transform):
     degrees: list[int] = field(default_factory=lambda: [1])
     coefficients: list[float] | None = None
 
+    def __post_init__(self) -> None:
+        """Check that coefficients, if given, match the degrees."""
+        if self.coefficients is not None and len(self.coefficients) != len(self.degrees):
+            raise ValueError(f"Got {len(self.coefficients)} coefficients for {len(self.degrees)} degrees.")
+
     def __call__(self, x: np.ndarray) -> np.ndarray:
         """Apply the transformation to input array x."""
-        coeffs = self.coefficients or [1.0] * len(self.degrees)
-        result = np.zeros_like(x)
-        for deg, coef in zip(self.degrees, coeffs, strict=False):
-            result += coef * np.power(x, deg)
+        coefficients = self.coefficients or [1.0] * len(self.degrees)
+        result = np.zeros_like(x, dtype=float)
+        for degree, coefficient in zip(self.degrees, coefficients, strict=True):
+            result += coefficient * np.power(x, degree)
         return result
 
     def math_notation(self, var: str) -> str:
         """Return mathematical notation for this transform applied to var."""
-        coeffs = self.coefficients or [1.0] * len(self.degrees)
+        coefficients = self.coefficients or [1.0] * len(self.degrees)
         terms = []
-        for deg, coef in zip(self.degrees, coeffs, strict=False):
-            if deg == 1 and coef == 1.0:
+        for degree, coefficient in zip(self.degrees, coefficients, strict=True):
+            if degree == 1 and coefficient == 1.0:
                 terms.append(var)
-            elif deg == 1:
-                terms.append(f"{coef:.2f} * {var}")
-            elif coef == 1.0:
-                terms.append(f"{var}^{deg}")
+            elif degree == 1:
+                terms.append(f"{coefficient:.2f} * {var}")
+            elif coefficient == 1.0:
+                terms.append(f"{var}^{degree}")
             else:
-                terms.append(f"{coef:.2f} * {var}^{deg}")
+                terms.append(f"{coefficient:.2f} * {var}^{degree}")
         if len(terms) == 1:
             return terms[0]
         return "(" + " + ".join(terms) + ")"
@@ -199,9 +205,11 @@ class LogTransform(Transform):
     epsilon: float = 1e-6
 
     def __call__(self, x: np.ndarray) -> np.ndarray:
+        """Apply the transformation to input array x."""
         return self.scale * np.log(np.abs(x) + self.epsilon)
 
     def math_notation(self, var: str) -> str:
+        """Return mathematical notation for this transform applied to var."""
         if self.scale == 1.0:
             return f"log(|{var}|)"
         return f"{self.scale:.2f} * log(|{var}|)"
@@ -217,9 +225,11 @@ class ReLUTransform(Transform):
     negative_slope: float = 0.0
 
     def __call__(self, x: np.ndarray) -> np.ndarray:
+        """Apply the transformation to input array x."""
         return np.where(x > 0, x, self.negative_slope * x)
 
     def math_notation(self, var: str) -> str:
+        """Return mathematical notation for this transform applied to var."""
         if self.negative_slope == 0.0:
             return f"max(0, {var})"
         return f"leaky_relu({var}, α={self.negative_slope:.2f})"
@@ -237,9 +247,11 @@ class ThresholdTransform(Transform):
     above_value: float = 1.0
 
     def __call__(self, x: np.ndarray) -> np.ndarray:
+        """Apply the transformation to input array x."""
         return np.where(x > self.threshold, self.above_value, self.below_value)
 
     def math_notation(self, var: str) -> str:
+        """Return mathematical notation for this transform applied to var."""
         return f"I({var} > {self.threshold:.2f})"
 
     def __repr__(self) -> str:
@@ -253,15 +265,17 @@ class CompositeTransform(Transform):
     transforms: list[Transform] = field(default_factory=list)
 
     def __call__(self, x: np.ndarray) -> np.ndarray:
+        """Apply the transformation to input array x."""
         result = x
-        for t in self.transforms:
-            result = t(result)
+        for transform in self.transforms:
+            result = transform(result)
         return result
 
     def math_notation(self, var: str) -> str:
+        """Return mathematical notation for this transform applied to var."""
         result = var
-        for t in self.transforms:
-            result = t.math_notation(result)
+        for transform in self.transforms:
+            result = transform.math_notation(result)
         return result
 
     def __repr__(self) -> str:
@@ -276,16 +290,18 @@ class CustomTransform(Transform):
     name: str = "custom"
 
     def __call__(self, x: np.ndarray) -> np.ndarray:
+        """Apply the transformation to input array x."""
         return self.func(x)
 
     def math_notation(self, var: str) -> str:
+        """Return mathematical notation for this transform applied to var."""
         return f"{self.name}({var})"
 
     def __repr__(self) -> str:
         return f"CustomTransform({self.name})"
 
 
-def get_transform(name: str, **kwargs) -> Transform:
+def get_transform(name: str, **kwargs: Any) -> Transform:
     """Return a transform by name.
 
     Parameters
@@ -320,4 +336,6 @@ def get_transform(name: str, **kwargs) -> Transform:
     }
     if name not in factories:
         raise ValueError(f"Unknown transform: {name}. Available: {list(factories.keys())}")
+    if kwargs and name in ("linear", "identity", "quadratic", "cubic"):
+        raise ValueError(f"Transform '{name}' takes no parameters; use 'polynomial' with degrees/coefficients.")
     return factories[name]()

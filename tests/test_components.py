@@ -54,6 +54,14 @@ def test_transform_parameters_and_composition() -> None:
     assert CustomTransform(func=np.abs, name="abs").math_notation("X") == "abs(X)"
 
 
+def test_ignored_transform_arguments_raise() -> None:
+    """Parameters for parameterless transforms and mismatched coefficients raise."""
+    with pytest.raises(ValueError, match="no parameters"):
+        get_transform("quadratic", scale=2.0)
+    with pytest.raises(ValueError, match="coefficients"):
+        PolynomialTransform(degrees=[1, 2], coefficients=[1.0])
+
+
 def test_unknown_transform_name_raises() -> None:
     """An unknown name lists the available transforms."""
     with pytest.raises(ValueError, match="Available"):

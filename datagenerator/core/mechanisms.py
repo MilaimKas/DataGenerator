@@ -139,8 +139,10 @@ class ContinuousMechanism:
 
     def constant(self, value: float | str, n: int) -> np.ndarray:
         """Return the array of an intervention ``do(X = value)``."""
-        if isinstance(value, str) or not isinstance(value, (int, float, np.number)):
+        if isinstance(value, (str, bool)) or not isinstance(value, (int, float, np.number)):
             raise TypeError(f"A continuous node can only be set to a number, got {value!r}.")
+        if not np.isfinite(value):
+            raise ValueError(f"An intervention value must be finite, got {value!r}.")
         return np.full(n, float(value))
 
     def equation(self, name: str) -> str:
@@ -156,7 +158,10 @@ class ContinuousMechanism:
 class CategoricalMechanism:
     """Structural equation of a categorical node.
 
-    Each category k gets a score ``baseline_k + sum of its terms``.
+    Each category k gets a score ``baseline_k + sum of its terms``. The baseline is
+    given either as ``probabilities`` or directly as ``intercepts`` (scores); use
+    intercepts for extreme baselines, which probabilities cannot represent in
+    floating point (e.g. ``Phi(9)`` rounds to 1).
 
     - ``link="logit"`` (any number of categories): ``P(C=k) = softmax(scores)_k``,
       sampled with the Gumbel-max trick ``argmax_k(score_k + G_k)``. The baseline is
@@ -169,8 +174,10 @@ class CategoricalMechanism:
     categories : list of str
         Category labels.
     probabilities : list of float or None
-        Baseline probabilities (exact distribution of a root node). None gives
-        uniform baseline scores, which is only allowed for nodes with parents.
+        Baseline probabilities (exact distribution of a root node).
+    intercepts : list of float or None
+        Baseline scores, instead of ``probabilities``. With neither, the baseline
+        is uniform, which is only allowed for nodes with parents.
     link : {"logit", "probit"}
         Link between scores and probabilities.
     terms : dict of str to list of ParentTerm
@@ -179,6 +186,7 @@ class CategoricalMechanism:
 
     categories: list[str]
     probabilities: list[float] | None = None
+    intercepts: list[float] | None = None
     link: Link = "logit"
     terms: dict[str, list[ParentTerm]] = field(default_factory=dict)
 
@@ -186,6 +194,8 @@ class CategoricalMechanism:
         """Validate categories, probabilities and link."""
         if not 2 <= len(self.categories) <= MAX_CATEGORIES:
             raise ValueError(f"A categorical node needs 2 to {MAX_CATEGORIES} categories, got {len(self.categories)}.")
+        if not all(isinstance(category, str) for category in self.categories):
+            raise TypeError(f"Category labels must be strings, got {self.categories}.")
         if len(set(self.categories)) != len(self.categories):
             raise ValueError(f"Duplicate categories found in {self.categories}.")
         if self.link not in ("logit", "probit"):
@@ -199,6 +209,11 @@ class CategoricalMechanism:
                 raise ValueError("Probabilities must be non-negative.")
             if not np.isclose(sum(self.probabilities), 1.0):
                 raise ValueError(f"Probabilities must sum to 1.0, got {sum(self.probabilities):.6f}.")
+        if self.intercepts is not None:
+            if self.probabilities is not None:
+                raise ValueError("Give either probabilities or intercepts, not both.")
+            if len(self.intercepts) != len(self.categories) or not np.isfinite(self.intercepts).all():
+                raise ValueError(f"Need one finite intercept per category, got {self.intercepts}.")
         self.terms = {category: list(self.terms.get(category, [])) for category in self.categories}
 
     @property
@@ -219,13 +234,17 @@ class CategoricalMechanism:
         self.terms[category].remove(term)
 
     def code_of(self, category: float | str) -> int:
-        """Return the integer code of a category label."""
-        if category not in self.categories:
-            raise ValueError(f"'{category}' is not a category. Options: {self.categories}")
-        return self.categories.index(str(category))
+        """Return the integer code of a category label; an integer like 1 matches "1"."""
+        is_integer = isinstance(category, (int, np.integer)) and not isinstance(category, bool)
+        label = str(category) if is_integer else category
+        if label not in self.categories:
+            raise ValueError(f"{category!r} is not a category. Options (strings): {self.categories}")
+        return self.categories.index(str(label))
 
     def baseline_scores(self) -> np.ndarray:
-        """Return the per-category intercepts implied by ``probabilities``, shape (k,)."""
+        """Return the per-category intercepts (from ``intercepts`` or ``probabilities``), shape (k,)."""
+        if self.intercepts is not None:
+            return np.asarray(self.intercepts, dtype=float)
         if self.probabilities is None:
             return np.zeros(len(self.categories))
         if self.link == "probit":
@@ -241,8 +260,13 @@ class CategoricalMechanism:
         for index, category in enumerate(self.categories):
             for term in self.terms[category]:
                 scores[:, index] += term.evaluate(values)
+        return scores
+
+    def scores(self, values: dict[str, np.ndarray], n: int) -> np.ndarray:
+        """Return baseline plus parent terms for each category, shape (n, k)."""
+        scores = self.baseline_scores() + self.parent_scores(values, n)
         if np.isnan(scores).any():
-            raise ValueError("Category scores contain NaN (e.g. 0 * inf from an overflowing transform).")
+            raise ValueError("Category scores contain NaN (e.g. -inf baseline plus an infinite term, or 0 * inf).")
         return scores
 
     def draw_noise(self, n: int, rng: np.random.Generator) -> np.ndarray:
@@ -266,10 +290,9 @@ class CategoricalMechanism:
         ndarray
             Integer category codes, shape (n,).
         """
-        has_parents = bool(self.all_terms)
-        if self.probabilities is None and not has_parents:
+        if self.probabilities is None and self.intercepts is None and not self.all_terms:
             raise ValueError("A root categorical node needs probabilities.")
-        scores = self.baseline_scores() + self.parent_scores(values, len(noise))
+        scores = self.scores(values, len(noise))
         if self.link == "probit":
             return (scores[:, 1] - scores[:, 0] + noise > 0).astype(int)
         # Gumbel-max: argmax(score + Gumbel) is distributed as softmax(score). The choice
@@ -278,7 +301,7 @@ class CategoricalMechanism:
 
     def category_probabilities(self, values: dict[str, np.ndarray], n: int) -> np.ndarray:
         """Return ``P(C = k | parents)`` for every sample, shape (n, k)."""
-        scores = self.baseline_scores() + self.parent_scores(values, n)
+        scores = self.scores(values, n)
         if self.link == "probit":
             from scipy.stats import norm
 
@@ -301,7 +324,8 @@ class CategoricalMechanism:
             return f"{name} ~ Categorical({parts})"
         lines = [f"{name} ~ {'Probit' if self.link == 'probit' else 'Softmax'}(scores), where"]
         for index, category in enumerate(self.categories):
-            parts = [f"{baseline[index]:.2f}"] if self.probabilities is not None else []
+            has_baseline = self.probabilities is not None or self.intercepts is not None
+            parts = [f"{baseline[index]:.2f}"] if has_baseline else []
             parts += [term.notation() for term in self.terms[category]]
             lines.append(f"  score_{category} = {' + '.join(parts) or '0'}")
         return "\n".join(lines)

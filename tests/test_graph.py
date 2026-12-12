@@ -61,14 +61,66 @@ def test_cycle_is_rolled_back() -> None:
     assert DataGenerator(dag, seed=0).sample(5).shape == (5, 3)
 
 
-def test_failed_edge_does_not_create_nodes() -> None:
-    """Endpoints auto-created for an edge that raises are removed again."""
+def test_invalid_edge_does_not_create_nodes() -> None:
+    """Arguments are validated before any endpoint is auto-created."""
     dag = DAG().add_edge("A", "B")
-    with pytest.raises(ValueError):
-        dag.add_edge("B", "A")
     with pytest.raises(ValueError):
         dag.add_edge("New", "B", weights={"x": 1.0})
     assert set(dag.nodes) == {"A", "B"}
+
+
+def test_cycle_rollback_for_categorical_targets() -> None:
+    """Rejected continuous -> categorical and categorical -> categorical edges leave no terms."""
+    dag = DAG().add_categorical_node("A", ["a0", "a1"], [0.5, 0.5]).add_categorical_node("B", ["b0", "b1"])
+    dag.add_edge("A", "B", weights={"a1": {"b1": 1.0}}).add_edge("B", "X", weights={"b1": 1.0})
+    with pytest.raises(ValueError, match="cycle"):
+        dag.add_edge("X", "A", weights={"a1": 1.0})
+    with pytest.raises(ValueError, match="cycle"):
+        dag.add_edge("B", "A", weights={"b1": {"a1": 1.0}})
+    assert dag.parents("A") == []
+
+
+def test_duplicate_categorical_edges_raise() -> None:
+    """Duplicates are rejected for every edge kind involving a categorical."""
+    dag = DAG().add_categorical_node("A", ["a0", "a1"], [0.5, 0.5]).add_categorical_node("B", ["b0", "b1"])
+    dag.add_edge("A", "B", weights={"a1": {"b1": 1.0}}).add_edge("A", "Y", weights={"a1": 1.0})
+    dag.add_edge("Y", "B", weights={"b1": 1.0})
+    for source, target, weights in [("A", "B", {"a0": {"b1": 1.0}}), ("A", "Y", {"a0": 1.0}), ("Y", "B", {"b0": 1.0})]:
+        with pytest.raises(ValueError, match="already exists"):
+            dag.add_edge(source, target, weights=weights)
+
+
+def test_empty_weight_table_raises() -> None:
+    """A categorical -> categorical edge without any weight would add no edge."""
+    dag = DAG().add_categorical_node("A", ["a0", "a1"], [0.5, 0.5]).add_categorical_node("B", ["b0", "b1"])
+    with pytest.raises(ValueError, match="at least one weight"):
+        dag.add_edge("A", "B", weights={"a1": {}})
+
+
+def test_categories_must_be_strings_and_accept_integer_lookup() -> None:
+    """Non-string labels are refused; an integer intervention matches its string label."""
+    with pytest.raises(TypeError, match="strings"):
+        DAG().add_categorical_node("C", [0, 1], [0.5, 0.5])  # type: ignore[list-item]
+    dag = DAG().add_categorical_node("C", ["0", "1"], [0.5, 0.5])
+    assert (DataGenerator(dag, seed=0).sample_interventional(5, {"C": 1})["C"] == "1").all()
+    with pytest.raises(ValueError, match="not a category"):
+        dag.intervene("C", True)
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), True])
+def test_invalid_continuous_intervention_values(value: float) -> None:
+    """NaN, infinity and booleans are not valid intervention values."""
+    with pytest.raises((TypeError, ValueError)):
+        DAG().add_node("X").intervene("X", value)
+
+
+def test_direct_term_changes_are_seen_by_sampling() -> None:
+    """The topological order is recomputed, so terms added directly are respected."""
+    from datagenerator import ParentTerm
+
+    dag = DAG().add_node("Y").add_node("X")
+    dag.nodes["Y"].mechanism.add_term(ParentTerm("X", 2.0))
+    assert dag.topological_order() == ["X", "Y"]
 
 
 @pytest.mark.parametrize(

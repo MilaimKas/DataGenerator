@@ -87,6 +87,25 @@ def test_nan_scores_raise() -> None:
         DataGenerator(dag, seed=0).sample(10)
 
 
+def test_nan_after_baseline_raises() -> None:
+    """A -inf baseline (p = 0) plus an infinite term is NaN and raises."""
+    overflowing = CustomTransform(func=lambda x: np.full_like(x, np.inf), name="overflow")
+    dag = DAG().add_node("X").add_categorical_node("C", ["a", "b"], [0.0, 1.0])
+    dag.add_edge("X", "C", weights={"a": 1.0}, transforms={"a": overflowing})
+    with pytest.raises(ValueError, match="NaN"), np.errstate(invalid="ignore"):
+        DataGenerator(dag, seed=0).sample(10)
+
+
+def test_probit_counterfactuals_are_monotone() -> None:
+    """Raising the score of T=1 never turns a treated unit untreated."""
+    dag = DAG().add_node("Z").add_categorical_node("T", ["0", "1"], [0.5, 0.5], link="probit")
+    dag.add_edge("Z", "T", weights={"1": 1.0})
+    worlds = DataGenerator(dag, seed=0).sample_counterfactuals(20_000, {"low": {"Z": 0.0}, "high": {"Z": 1.0}})
+    treated_low = worlds["low"]["T"] == "1"
+    assert (worlds["high"]["T"][treated_low] == "1").all()
+    assert (worlds["high"]["T"] == "1").mean() > treated_low.mean()
+
+
 def test_root_categorical_without_probabilities_raises() -> None:
     """A categorical without parents needs probabilities."""
     with pytest.raises(ValueError, match="probabilities"):

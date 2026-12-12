@@ -35,6 +35,8 @@ def describe(dag: DAG) -> str:
             if mechanism.probabilities is not None:
                 label = "baseline probabilities" if parents else "probabilities"
                 lines.append(f"  {label}: {mechanism.probabilities}")
+            if mechanism.intercepts is not None:
+                lines.append(f"  intercepts (scores): {mechanism.intercepts}")
             for category in mechanism.categories:
                 for term in mechanism.terms[category]:
                     lines.append(f"  score_{category} += {term.notation()}")

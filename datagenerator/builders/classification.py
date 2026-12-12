@@ -15,7 +15,6 @@ Label noise is part of the model: the clean label ``y_clean`` causes the observe
 
 from __future__ import annotations
 
-import warnings
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Literal
 
@@ -109,6 +108,14 @@ class ClassificationDataGenerator:
         Probability of flipping the label, in [0, 0.5).
     seed : int, optional
         Random seed.
+
+    Notes
+    -----
+    The DAG has a node ``y`` (observed label) and, when ``label_noise > 0``, a node
+    ``y_clean`` (true label) causing it. To intervene on the class itself, use the
+    node named by ``clean_label``, e.g. ``sample_interventional(n, {gen.clean_label: 1})``;
+    intervening on ``y`` with label noise only sets the observed label. The names
+    ``y``, ``y_clean`` and ``noise_<i>`` are reserved.
     """
 
     def __init__(
@@ -132,6 +139,10 @@ class ClassificationDataGenerator:
             raise ValueError(f"class_balance must be strictly between 0 and 1, got {class_balance}.")
         if not 0.0 <= label_noise < 0.5:
             raise ValueError(f"label_noise must be in [0, 0.5), got {label_noise}.")
+        reserved = {TARGET, CLEAN_TARGET} | {f"noise_{i}" for i in range(n_noise_features)}
+        clashing = sorted(reserved & {spec.name for spec in feature_specs or []})
+        if clashing:
+            raise ValueError(f"Feature names {clashing} are reserved (target and noise feature names).")
         self.mode = mode
         self.class_balance = class_balance
         self.feature_specs = list(feature_specs or [])
@@ -152,10 +163,8 @@ class ClassificationDataGenerator:
 
     @property
     def feature_names(self) -> list[str]:
-        """Feature columns: informative features (topological order), then noise features."""
-        informative = {spec.name for spec in self.feature_specs}
-        ordered = [name for name in self.dag.topological_order() if name in informative]
-        return ordered + [f"noise_{i}" for i in range(self.n_noise_features)]
+        """Feature columns: informative features (in specification order), then noise features."""
+        return [spec.name for spec in self.feature_specs] + [f"noise_{i}" for i in range(self.n_noise_features)]
 
     def _build_dag(self) -> DAG:
         """Translate the feature specifications into a DAG with target ``y``."""
@@ -186,7 +195,8 @@ class ClassificationDataGenerator:
                     loc_0, loc_1 = spec.loc_by_class
                     dag.add_edge(self.clean_label, spec.name, weights={"0": loc_0, "1": loc_1})
         else:
-            dag.add_categorical_node(self.clean_label, ["0", "1"], [0.5, 0.5], link=link)
+            dag.add_categorical_node(self.clean_label, ["0", "1"], link=link)
+            self._label_mechanism_of(dag).intercepts = [0.0, 0.0]  # set by set_intercept
             for spec in self.feature_specs:
                 if spec.weight_to_y != 0:
                     transforms = {"1": spec.transform_to_y} if spec.transform_to_y is not None else None
@@ -203,7 +213,11 @@ class ClassificationDataGenerator:
 
     def _label_mechanism(self) -> CategoricalMechanism:
         """Return the mechanism of the clean label node."""
-        mechanism = self.dag.nodes[self.clean_label].mechanism
+        return self._label_mechanism_of(self.dag)
+
+    def _label_mechanism_of(self, dag: DAG) -> CategoricalMechanism:
+        """Return the mechanism of the clean label node of ``dag``."""
+        mechanism = dag.nodes[self.clean_label].mechanism
         assert isinstance(mechanism, CategoricalMechanism)
         return mechanism
 
@@ -230,25 +244,22 @@ class ClassificationDataGenerator:
         linear_predictor = scores[:, 1] - scores[:, 0]
 
         def balance_error(intercept: float) -> float:
+            """Return the share of y=1 implied by ``intercept``, minus the target."""
             return float(np.mean(self._link_cdf(linear_predictor + intercept)) - self.class_balance)
 
-        try:
-            return float(brentq(balance_error, -20, 20))
-        except ValueError:
-            warnings.warn("Could not calibrate the intercept; using the link's inverse at class_balance.", stacklevel=3)
-            if self.link_function == "probit":
-                from scipy.stats import norm
-
-                return float(norm.ppf(self.class_balance))
-            return float(np.log(self.class_balance / (1 - self.class_balance)))
+        # With b = -(max|eta| + 40) every probability is below link(-40) ~ 0 (above 1 - link(-40)
+        # for +b), so the root is always inside this bracket, whatever the weights.
+        bound = float(np.max(np.abs(linear_predictor), initial=0.0)) + 40.0
+        return float(brentq(balance_error, -bound, bound))
 
     def set_intercept(self, intercept: float) -> None:
-        """Set the causal-mode intercept, stored as baseline probabilities of the label."""
+        """Set the causal-mode intercept, stored as the score of y=1 (exact, any size)."""
         if self.mode != "causal":
             raise ValueError("The intercept only exists in causal mode.")
-        probability_one = float(self._link_cdf(intercept))
-        self._label_mechanism().probabilities = [1.0 - probability_one, probability_one]
-        self.intercept = intercept
+        if not np.isfinite(intercept):
+            raise ValueError(f"The intercept must be finite, got {intercept}.")
+        self._label_mechanism().intercepts = [0.0, float(intercept)]
+        self.intercept = float(intercept)
 
     def _format(self, data: pd.DataFrame) -> pd.DataFrame:
         """Keep feature columns and the observed label (as int 0/1)."""

@@ -98,10 +98,10 @@ class MixtureNoise(NoiseGenerator):
         weights = np.array(weights) / np.sum(weights)
         component_indices = rng.choice(len(self.components), size=n, p=weights)
         result = np.zeros(n)
-        for i, comp in enumerate(self.components):
-            mask = component_indices == i
+        for index, component in enumerate(self.components):
+            mask = component_indices == index
             if mask.sum() > 0:
-                result[mask] = comp.sample(mask.sum(), rng)
+                result[mask] = component.sample(mask.sum(), rng)
         return result
 
     def math_notation(self) -> str:
