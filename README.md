@@ -287,7 +287,11 @@ MIT
 - Add free text variable support
 - Add categorical-to-categorical edge support
 
-## Known bugs and inconstitencies
+## Known limitations
+
+- **No feedback loops.** A structural causal model on a DAG is acyclic by construction, so X → Y → X cannot be expressed. There are two standard ways around this, neither implemented: unroll the loop in time (X_t → Y_t → X_{t+1}, which stays acyclic and yields time series), or solve the cyclic equations x = f(x) + ε for an equilibrium (needs a unique fixed point; in the linear case I − B must be invertible, and fixed-point iteration converges only if the spectral radius of B is below 1).
+
+## Known bugs and inconsistencies
 
 - `sample_interventional()` function's return output parameters different for DataGenerator (return_dict) and ClassificationDataGenerator (retrun_dataframe)
 - `DataGenerator.sample()` returns categorical variables as one-hot columns; `get_column_names()` gives these column names. Use `to_dataframe()` for one column per variable.
