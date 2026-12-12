@@ -44,6 +44,7 @@ include = ["datagenerator*"]
 [dependency-groups]
 dev = [
     "matplotlib>=3.5.0",
+    "graphcode",
     "pytest>=9.0.2",
     "pytest-cov>=7.0.0",
     "ruff>=0.9",
@@ -96,3 +97,9 @@ unresolved-import = "ignore"  # scipy & matplotlib are optional deps imported in
 
 [tool.graphcode]
 package = "datagenerator"
+
+[tool.graphcode.scenarios]
+dag-and-sample = "scripts.graphcode_scenarios:dag_and_sample"
+
+[tool.uv.sources]
+graphcode = { git = "https://github.com/MilaimKas/GraphCode.git" }

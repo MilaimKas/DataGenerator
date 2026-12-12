@@ -2,3 +2,5 @@
 *pycache*
 *egg*
 .claude*
+.coverage
+.graphcode/
