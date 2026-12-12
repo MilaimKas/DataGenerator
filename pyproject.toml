@@ -43,9 +43,11 @@ include = ["datagenerator*"]
 
 [dependency-groups]
 dev = [
+    "matplotlib>=3.5.0",
     "pytest>=9.0.2",
     "pytest-cov>=7.0.0",
     "ruff>=0.9",
+    "scipy>=1.8.0",
     "ty>=0.0.1a6",
 ]
 
@@ -76,7 +78,7 @@ ignore = [
 ]
 
 [tool.ruff.lint.pydocstyle]
-convention = "google"
+convention = "numpy"
 
 [tool.ruff.format]
 quote-style = "double"
