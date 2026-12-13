@@ -86,7 +86,8 @@ def to_ascii(dag: DAG) -> str:
     Returns
     -------
     str
-        One line per parent term; isolated nodes listed when there are no edges.
+        One line per term (an interaction shows all its parents); isolated nodes
+        listed when there are no edges.
     """
     lines: list[str] = []
     for name in dag.topological_order():
@@ -94,10 +95,11 @@ def to_ascii(dag: DAG) -> str:
         if isinstance(mechanism, CategoricalMechanism):
             for category in mechanism.categories:
                 for term in mechanism.terms[category]:
-                    lines.append(f"  {term.parent} --({term.notation()})--> {name}[{category}]")
+                    lines.append(f"  {' * '.join(term.parents)} --({term.notation()})--> {name}[{category}]")
         else:
             for term in mechanism.terms:
-                lines.append(f"  {term.parent} --({term.notation()})--> {name}")
+                # An interaction lists all its parents: "X * Z --(-1.50 * X * Z)--> Y"
+                lines.append(f"  {' * '.join(term.parents)} --({term.notation()})--> {name}")
     if not lines:
         lines = [f"  {name} (isolated)" for name in dag.topological_order()]
     return "DAG:\n" + "\n".join(lines)

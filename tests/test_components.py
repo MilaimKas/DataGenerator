@@ -6,9 +6,12 @@ import pytest
 from datagenerator import (
     CompositeTransform,
     CustomTransform,
+    GaussianNoise,
+    LaplacianNoise,
     MixtureNoise,
     PolynomialTransform,
     SigmoidTransform,
+    StudentTNoise,
     get_transform,
 )
 from datagenerator.components.transforms import transforms_available
@@ -75,3 +78,12 @@ def test_mixture_noise_mixes_components() -> None:
     mixture = MixtureNoise([GaussianNoise(std=1.0), GaussianNoise(mean=10.0, std=1.0)], weights=[0.7, 0.3])
     assert mixture.sample(100_000, np.random.default_rng(0)).mean() == pytest.approx(3.0, abs=0.05)
     assert "Mixture" in mixture.math_notation()
+
+
+def test_noise_notation_rounds_parameters() -> None:
+    """Noise notation shows at most three significant digits and the mixture weights."""
+    assert LaplacianNoise(scale=0.5 / np.sqrt(2)).math_notation() == "ε ~ Laplace(μ=0, b=0.354)"
+    assert StudentTNoise(df=3, scale=1 / np.sqrt(3)).math_notation() == "ε ~ StudentT(df=3, scale=0.577)"
+    mixture = MixtureNoise(components=[GaussianNoise(), LaplacianNoise(scale=2.0)], weights=[7, 3])
+    assert mixture.math_notation() == "ε ~ Mixture(0.7·Gaussian(μ=0, σ=1), 0.3·Laplace(μ=0, b=2))"
+    assert MixtureNoise().math_notation() == "ε = 0"

@@ -14,6 +14,7 @@ I am mainly using this package to create data sets where the following propertie
 - noise
 - confounding
 - causal effect
+- interactions (an effect that depends on another variable)
 
 I then use the dataset to test causal inference methods or ML models and for didacting purposes.
 
@@ -28,6 +29,8 @@ where:
 - $f_{ij}$ is a function of node i with a set of parameters $\{p\}_{ij}$. It describes the type of relation between node i and node j.
 - $\epsilon_{j}$ is a distribution with a set of parameters $\{n\}_{j}$. It describes the underlying noise distribution of node j.
 - $g_j$ is an optional output transform (identity by default).
+
+The sum can also contain products of parents, $w \, f(node_i) \, f(node_k)$, called interactions (see below).
 
 Different types of function/transform are available (see below).
 
@@ -100,7 +103,25 @@ dag.add_edge("X", "cat", weights={"A": 0.8, "B": -0.3, "C": 0.5}, transforms={"C
 # Generate data: a DataFrame with one column per node (categoricals as pandas Categorical)
 generator = DataGenerator(dag, seed=42)
 data = generator.sample(n=1000)
+print(data.head().round(3))
 ```
+
+Output:
+
+```text
+       Z      X      Y cat
+0  0.305  0.214  0.003   C
+1 -1.040 -1.197  0.475   C
+2  0.750  0.393  0.822   C
+3  0.941  1.069  1.834   A
+4 -1.951 -1.559  0.558   C
+```
+
+![Basic DAG](docs/images/basic_dag.png)
+
+Left: the quadratic effect of X on Y. Right: the share of each category of `cat` as X varies (B dominates for low X, C, through its exponential term, for high X).
+
+![X-Y scatter and category shares](docs/images/basic_scatter.png)
 
 ### Classification Data
 
@@ -123,6 +144,8 @@ gen_class = ClassificationDataGenerator(
 )
 data = gen_class.sample(1000)        # DataFrame: features and y
 X, y = gen_class.generate_batch(1000)  # arrays
+print(data.head().round(3))
+print(f"fraction of positive labels: {y.mean():.3f}")
 
 # Causal mode (X -> y): the intercept is calibrated to reach class_balance
 gen_causal = create_random_classification(
@@ -136,6 +159,22 @@ gen_causal = create_random_classification(
 )
 X, y = gen_causal.generate_batch(1000)
 ```
+
+Output:
+
+```text
+      f0     f1     f2  noise_0  noise_1  noise_2  y
+0  2.065 -0.370  0.975   -1.025   -1.018   -2.003  0
+1  0.080 -1.412 -0.177    0.908    0.531   -0.760  0
+2 -2.125  0.281 -0.950   -1.203    0.114    0.983  0
+3  0.609 -1.948 -0.740   -0.286    0.184   -0.629  0
+4 -0.904  0.742 -0.186   -0.586    1.951   -0.829  0
+fraction of positive labels: 0.120
+```
+
+`class_balance` sets the share of the **clean** label. With 5% label noise flipping labels in both directions, the expected share of observed positives is 0.1 × 0.95 + 0.9 × 0.05 = 0.14; 0.12 is that value up to sampling noise at n = 1000.
+
+![Classification DAG](docs/images/classification_dag.png)
 
 The classifier is a DAG with a target node `y` (and `y_clean` when there is label noise: the clean label causes the observed one), sampled by the same engine as any DAG. Interventions and counterfactuals therefore work in both modes.
 
@@ -170,6 +209,10 @@ iv = create_instrument(x_y_weight=2.0)
 random_dag = create_random_dag(n_nodes=5, edge_probability=0.4, seed=42)
 ```
 
+| Chain | Fork | Collider | Mediator | Instrument |
+|:---:|:---:|:---:|:---:|:---:|
+| ![chain](docs/images/pattern_chain.png) | ![fork](docs/images/pattern_fork.png) | ![collider](docs/images/pattern_collider.png) | ![mediator](docs/images/pattern_mediator.png) | ![instrument](docs/images/pattern_instrument.png) |
+
 ### Interventions (do-calculus) and counterfactuals
 
 ```python
@@ -191,10 +234,85 @@ worlds = generator.sample_counterfactuals(
     scenarios={"factual": {}, "high": {"X": 2.0}, "low": {"X": 0.0}},
 )
 individual_effect = worlds["high"]["Y"] - worlds["low"]["Y"]
+print(f"individual effect: mean = {individual_effect.mean():.3f}, std = {individual_effect.std():.3f}")
 
 # Also possible with classification data
 interventional_data = gen_class.sample_interventional(n=1000, interventions={"f1": 2.0})
 ```
+
+Output:
+
+```text
+individual effect: mean = 2.000, std = 0.000
+```
+
+The individual effect has zero spread: both worlds share every unit's noise, so each unit's Y moves by exactly weight × ΔX = 1.0 × 2.
+
+![Observational vs interventional distribution of Y](docs/images/interventions.png)
+
+### Interactions: when one effect depends on another variable
+
+Sometimes the effect of one variable depends on the value of another. A drug can work very well for
+younger patients, less for older ones, and even harm the oldest. This is called an **interaction**
+(here between dose and age).
+
+The graph only shows *which* variables influence the response: both `dose` and `age` point to it,
+with or without an interaction. The interaction lives in the equation of the response, as the product
+`dose * age`. `add_interaction` adds that product; the usual `add_edge` calls add the separate
+effects of dose and of age.
+
+```python
+from datagenerator import DAG, DataGenerator
+
+dag = DAG()
+dag.add_node("age", noise_std=1.0)  # 0 = average age
+dag.add_node("dose", noise_std=1.0)
+dag.add_node("response", noise_std=0.3)
+dag.add_edge("dose", "response", weight=1.0)  # the drug helps on average...
+dag.add_edge("age", "response", weight=0.5)
+dag.add_interaction(["dose", "age"], "response", weight=-1.5)  # ...less and less with age
+print(dag.show_equations())
+
+# Every simulated patient, once with the drug (dose = 1) and once without (dose = 0)
+drug_generator = DataGenerator(dag, seed=42)
+worlds = drug_generator.sample_counterfactuals(
+    n=1000,
+    scenarios={"treated": {"dose": 1.0}, "untreated": {"dose": 0.0}},
+)
+effect = worlds["treated"]["response"] - worlds["untreated"]["response"]
+print(f"average effect: {effect.mean():.2f}")
+print(f"patients harmed: {(effect < 0).mean():.0%}")
+```
+
+Output:
+
+```text
+Structural Equations:
+========================================
+age = ε ~ Gaussian(μ=0, σ=1)
+dose = ε ~ Gaussian(μ=0, σ=1)
+response = dose + 0.50 * age - 1.50 * dose * age + ε ~ Gaussian(μ=0, σ=0.3)
+average effect: 1.07
+patients harmed: 23%
+```
+
+In the plot, a `×` next to a weight marks a variable that also enters an interaction; a dashed arrow
+would mean the variable acts *only* through an interaction.
+
+![Interaction DAG](docs/images/interactions_dag.png)
+
+On average the drug helps, but the average hides that about one patient in four is harmed. Because the
+data are simulated, the true effect of the drug is known for every single patient:
+
+![Effect of the drug for each patient, against age](docs/images/interactions_effect.png)
+
+**What this is useful for.** Real data rarely tell you who benefits from a treatment and who does not.
+With data like these you can check whether a method or a model finds the patients who are harmed, or
+whether it only recovers the average. It is also a simple way to show why a single average effect can
+be misleading.
+
+The other variable can also be a category, for example an effect of the dose that exists only for
+women: `dag.add_interaction(["dose", "sex"], "response", weight=0.8, parent_categories={"sex": "F"})`.
 
 ### Non-linear Transforms
 
@@ -214,6 +332,8 @@ dag.add_edge("X", "Y1", weight=1.0, transform="quadratic")
 dag.add_edge("X", "Y2", weight=1.0, transform=PolynomialTransform(degrees=[1, 2, 3]))
 
 # Composing transforms: Y3 = sigmoid(0.5 * X^2) + noise
+# (small noise: sigmoid(0.5 * X^2) only spans 0.5 to 1)
+dag.add_node("Y3", noise_std=0.1)
 dag.add_edge("X", "Y3", weight=1.0, transform=CompositeTransform([
     PolynomialTransform(degrees=[2]),
     SigmoidTransform(scale=0.5)
@@ -221,6 +341,21 @@ dag.add_edge("X", "Y3", weight=1.0, transform=CompositeTransform([
 
 print(dag.show_equations())
 ```
+
+Output:
+
+```text
+Structural Equations:
+========================================
+X = ε ~ Gaussian(μ=0, σ=1)
+Y1 = X^2 + ε ~ Gaussian(μ=0, σ=1)
+Y2 = (X + X^2 + X^3) + ε ~ Gaussian(μ=0, σ=1)
+Y3 = sigmoid(0.50 * X^2) + ε ~ Gaussian(μ=0, σ=0.1)
+```
+
+The black curve is the noise-free part E[Y | X].
+
+![Transforms](docs/images/transforms.png)
 
 ### Noise Distributions
 
@@ -244,6 +379,21 @@ dag.add_node("W", noise=MixtureNoise(
 print(dag.show_equations())
 ```
 
+Output:
+
+```text
+Structural Equations:
+========================================
+X = ε ~ Gaussian(μ=0, σ=1)
+Y = ε ~ Laplace(μ=0, b=0.354)
+Z = ε ~ StudentT(df=3, scale=0.577)
+W = ε ~ Mixture(0.7·Gaussian(μ=0, σ=1), 0.3·Laplace(μ=0, b=2))
+```
+
+The scale parameters are derived from `noise_std`: X, Z and the Laplace node Y all have the requested standard deviation (the Student-t `scale` is not its standard deviation). On a log scale the tails separate: Gaussian tails fall fastest, then Laplace, Student-t and the mixture.
+
+![Noise distributions](docs/images/noise.png)
+
 ### Visualization
 
 ```python
@@ -265,12 +415,129 @@ print(generator.show_equations())
 gen_class.plot()
 ```
 
+Running this block after the sections above (`dag` is the noise example, `generator` the intervention example) prints:
+
+<details>
+<summary><code>gen_class.dag.to_ascii()</code></summary>
+
+```text
+DAG:
+  y_clean --(0.00 * 1[y_clean=0])--> f0
+  y_clean --(2.00 * 1[y_clean=1])--> f0
+  y_clean --(-0.50 * 1[y_clean=0])--> f1
+  y_clean --(1[y_clean=1])--> f1
+  y_clean --(5.89 * 1[y_clean=1])--> y[1]
+  f0 --(f0)--> f2
+  f1 --(0.50 * f1)--> f2
+```
+
+</details>
+
+<details>
+<summary><code>dag.describe()</code></summary>
+
+```text
+DAG with 4 nodes and 0 edges
+========================================
+
+X [continuous] (root)
+  noise: ε ~ Gaussian(μ=0, σ=1)
+
+Y [continuous] (root)
+  noise: ε ~ Laplace(μ=0, b=0.354)
+
+Z [continuous] (root)
+  noise: ε ~ StudentT(df=3, scale=0.577)
+
+W [continuous] (root)
+  noise: ε ~ Mixture(0.7·Gaussian(μ=0, σ=1), 0.3·Laplace(μ=0, b=2))
+```
+
+</details>
+
+<details>
+<summary><code>gen_class.describe()</code></summary>
+
+```text
+ClassificationDataGenerator (mode=generative)
+class balance (clean label): 0.1
+features: 3 informative, 3 noise
+label noise: 0.05
+
+DAG with 8 nodes and 5 edges
+========================================
+
+y_clean [categorical ['0', '1'], link=logit] (root)
+  probabilities: [0.9, 0.1]
+
+noise_0 [continuous] (root)
+  noise: ε ~ Gaussian(μ=0, σ=1)
+
+noise_1 [continuous] (root)
+  noise: ε ~ Gaussian(μ=0, σ=1)
+
+noise_2 [continuous] (root)
+  noise: ε ~ Gaussian(μ=0, σ=1)
+
+f0 [continuous] <- y_clean
+  + 0.00 * 1[y_clean=0]
+  + 2.00 * 1[y_clean=1]
+  noise: ε ~ Gaussian(μ=0, σ=1)
+
+f1 [continuous] <- y_clean
+  + -0.50 * 1[y_clean=0]
+  + 1[y_clean=1]
+  noise: ε ~ Gaussian(μ=0, σ=1)
+
+y [categorical ['0', '1'], link=logit] <- y_clean
+  baseline probabilities: [0.95, 0.05]
+  score_1 += 5.89 * 1[y_clean=1]
+
+f2 [continuous] <- f0, f1
+  + f0
+  + 0.50 * f1
+  noise: ε ~ Gaussian(μ=0, σ=0.5)
+  output transform: TanhTransform(scale=1.0)
+```
+
+</details>
+
+<details>
+<summary><code>gen_class.show_equations()</code> and <code>generator.show_equations()</code></summary>
+
+```text
+Structural Equations:
+========================================
+y_clean ~ Categorical(0=0.90, 1=0.10)
+noise_0 = ε ~ Gaussian(μ=0, σ=1)
+noise_1 = ε ~ Gaussian(μ=0, σ=1)
+noise_2 = ε ~ Gaussian(μ=0, σ=1)
+f0 = 0.00 * 1[y_clean=0] + 2.00 * 1[y_clean=1] + ε ~ Gaussian(μ=0, σ=1)
+f1 = -0.50 * 1[y_clean=0] + 1[y_clean=1] + ε ~ Gaussian(μ=0, σ=1)
+y ~ Softmax(scores), where
+  score_0 = -0.05
+  score_1 = -3.00 + 5.89 * 1[y_clean=1]
+f2 = tanh((f0 + 0.50 * f1 + ε ~ Gaussian(μ=0, σ=0.5)))
+
+Structural Equations:
+========================================
+X = ε ~ Gaussian(μ=0, σ=1)
+Y = X + ε ~ Gaussian(μ=0, σ=0.5)
+```
+
+</details>
+
+The plots are the ones shown in the sections above. Node colours: continuous blue, categorical green, intervened red, highlighted (e.g. a classification target) gold.
+
+The figures and outputs in this README are produced by `uv run python scripts/render_readme_assets.py`.
+
 ## Features
 
 - **Flexible DAG construction** with automatic cycle detection and validated edge arguments
 - **Continuous and categorical nodes**, including categorical -> categorical edges and a probit link
 - **Multiple noise distributions**: Gaussian, Uniform, Laplacian, Student's t, Mixture
 - **Non-linear edge transformations**: polynomial, sigmoid, tanh, sinusoidal, exponential, log, ReLU, threshold
+- **Interactions**: products of parents, continuous or categorical, e.g. a treatment effect that depends on age
 - **Interventional and counterfactual sampling** for causal inference experiments
 - **Classification data generation** with generative or causal modes and label noise
 - **Common DAG patterns**: chain, fork, collider, mediator, instrumental variable
@@ -282,7 +549,7 @@ MIT
 
 ## Next Steps
 
-- Interactions between parents (multi-parent terms) and noise whose scale depends on the parents
+- Noise whose scale depends on the parents
 - Ground-truth quantities for benchmarking: E[Y | X], Var(Y | X), average and individual effects
 - Free text variables generated from a latent "semantic state"
 

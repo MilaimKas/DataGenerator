@@ -9,14 +9,15 @@ from __future__ import annotations
 
 import copy
 from collections import deque
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from datagenerator.components.noise import NoiseGenerator, noise_from_std
 from datagenerator.components.transforms import Transform, get_transform
-from datagenerator.core.edges import build_edge_terms
+from datagenerator.core.edges import build_edge_terms, build_interaction_term
 
-from .mechanisms import CategoricalMechanism, ContinuousMechanism, Link, Mechanism, ParentTerm
+from .mechanisms import CategoricalMechanism, ContinuousMechanism, InteractionTerm, Link, Mechanism, ParentTerm, Term
 
 if TYPE_CHECKING:
     from matplotlib.axes import Axes
@@ -198,7 +199,10 @@ class DAG:
         """
         if source == target:
             raise ValueError(f"Self-loop {source} -> {target} would create a cycle.")
-        if target in self.nodes and source in self.parents(target):
+        has_main_effect = target in self.nodes and any(
+            isinstance(term, ParentTerm) and term.parent == source for term in self.terms_of(target)
+        )
+        if has_main_effect:
             raise ValueError(
                 f"Edge {source} -> {target} already exists. Combine effects in one transform "
                 "(e.g. PolynomialTransform(degrees=[1, 2]) or CustomTransform) instead."
@@ -207,35 +211,118 @@ class DAG:
             self, source, target, weight, transform, transform_params or {}, weights, transforms
         )
 
-        # A node created here has no other edges, so it can never be part of a cycle
-        for name in (source, target):
-            if name not in self.nodes:
-                self.add_node(name)
+        self._add_terms([source], target, terms_by_category, f"edge {source} -> {target}")
+        return self
+
+    def add_interaction(
+        self,
+        parents: list[str],
+        target: str,
+        weight: float = 1.0,
+        transforms: dict[str, Transform | str] | None = None,
+        parent_categories: dict[str, str] | None = None,
+        category: str | None = None,
+    ) -> DAG:
+        """Add the product ``weight * f1(P1) * f2(P2) * ...`` to the equation of ``target``.
+
+        Every parent becomes a parent of ``target`` in the graph (an edge
+        ``P -> target``), but no main effect is added: ``Y = X + Z + X * Z`` needs
+        ``add_edge("X", "Y")``, ``add_edge("Z", "Y")`` and this interaction.
+        Missing parents and target are created as continuous nodes with default noise.
+
+        Parameters
+        ----------
+        parents : list of str
+            At least two distinct parent names, multiplied in this order.
+        target : str
+            Node whose equation receives the term.
+        weight : float
+            Weight of the product.
+        transforms : dict of str to Transform or str, optional
+            Transform of each continuous parent's factor (identity if left out).
+        parent_categories : dict of str to str, optional
+            For each categorical parent, the category whose indicator
+            ``1[parent == category]`` enters the product (required).
+        category : str, optional
+            For a categorical target, the category whose score gets the term (required).
+
+        Returns
+        -------
+        DAG
+            Self, for chaining.
+
+        Raises
+        ------
+        ValueError
+            If the same interaction exists, a cycle would appear, or the arguments
+            do not fit the parents or the target.
+        """
+        term = build_interaction_term(self, parents, target, weight, transforms, parent_categories, category)
+        if target in self.nodes:
+            mechanism = self.nodes[target].mechanism
+            # Same factors in another category's score are a different term, so compare within one score
+            # (build_interaction_term guarantees `category` for a categorical target)
+            if isinstance(mechanism, CategoricalMechanism):
+                existing = mechanism.terms[str(category)]
+            else:
+                existing = mechanism.terms
+            new_factors = self._factor_key(term)
+            if any(isinstance(other, InteractionTerm) and self._factor_key(other) == new_factors for other in existing):
+                raise ValueError(f"The interaction {term.notation()} already exists in the equation of '{target}'.")
+        self._add_terms(parents, target, {category: [term]}, f"interaction {' * '.join(parents)} -> {target}")
+        return self
+
+    @staticmethod
+    def _factor_key(term: InteractionTerm) -> list[tuple[str, str | None, Transform]]:
+        """Return the factors of an interaction as (parent, indicator category, transform), sorted by parent.
+
+        Parents of one interaction are distinct, so sorting makes ``X * Z`` and ``Z * X``
+        equal. Transforms are compared as objects (all their parameters, or the same
+        function for a ``CustomTransform``), not by their printed notation, which can
+        omit parameters.
+        """
+        return sorted(
+            ((factor.parent, factor.parent_category, factor.transform) for factor in term.factors),
+            key=lambda factor: factor[0],
+        )
+
+    def _add_terms(
+        self,
+        parents: list[str],
+        target: str,
+        terms_by_category: Mapping[str | None, Sequence[Term]],
+        description: str,
+    ) -> None:
+        """Create missing nodes, add the terms to ``target`` and undo it if a cycle appears."""
+        created = [name for name in dict.fromkeys([*parents, target]) if name not in self.nodes]
+        for name in created:
+            self.add_node(name)
         mechanism = self.nodes[target].mechanism
         for category, terms in terms_by_category.items():
             for term in terms:
                 mechanism.add_term(term, category)
-
         try:
             self.topological_order()
         except ValueError as error:
-            # Roll back: remove the terms just added
+            # Roll back completely: the terms just added, then the nodes just created
             for category, terms in terms_by_category.items():
                 for term in terms:
                     mechanism.remove_term(term, category)
-            raise ValueError(f"Adding edge {source} -> {target} would create a cycle.") from error
-        return self
+            for name in created:
+                del self.nodes[name]
+            raise ValueError(f"Adding {description} would create a cycle.") from error
 
     # -------------------------------------------------------------- structure
 
-    def terms_of(self, name: str) -> list[ParentTerm]:
+    def terms_of(self, name: str) -> list[Term]:
         """Return every parent term in the equation of node ``name``."""
         mechanism = self.nodes[name].mechanism
         return mechanism.all_terms if isinstance(mechanism, CategoricalMechanism) else list(mechanism.terms)
 
     def parents(self, name: str) -> list[str]:
         """Return the parents of a node, in the order their edges were added."""
-        return list(dict.fromkeys(term.parent for term in self.terms_of(name)))
+        # An interaction term contributes all of its parents
+        return list(dict.fromkeys(parent for term in self.terms_of(name) for parent in term.parents))
 
     def children(self, name: str) -> list[str]:
         """Return the children of a node."""

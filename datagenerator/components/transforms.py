@@ -44,6 +44,7 @@ class Transform:
         return f"{self.__class__.__name__}()"
 
 
+@dataclass
 class IdentityTransform(Transform):
     """No transformation (linear)."""
 

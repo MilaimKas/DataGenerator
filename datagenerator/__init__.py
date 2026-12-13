@@ -41,7 +41,7 @@ from .components.transforms import (
     get_transform,
 )
 from .core.graph import DAG, Node
-from .core.mechanisms import CategoricalMechanism, ContinuousMechanism, ParentTerm
+from .core.mechanisms import CategoricalMechanism, ContinuousMechanism, InteractionTerm, ParentTerm, Term
 from .core.sampler import DataGenerator
 
 __all__ = [
@@ -56,6 +56,7 @@ __all__ = [
     "FeatureSpec",
     "GaussianNoise",
     "IdentityTransform",
+    "InteractionTerm",
     "LaplacianNoise",
     "LogTransform",
     "MixtureNoise",
@@ -68,6 +69,7 @@ __all__ = [
     "SinusoidalTransform",
     "StudentTNoise",
     "TanhTransform",
+    "Term",
     "ThresholdTransform",
     "Transform",
     "UniformNoise",

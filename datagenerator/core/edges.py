@@ -1,8 +1,11 @@
-"""Validation of edge arguments and construction of the corresponding terms.
+"""Validation of edge and interaction arguments and construction of their terms.
 
 An edge ``source -> target`` becomes one or more ``ParentTerm`` in the target's
 mechanism. Which arguments are valid depends on whether each endpoint is
 continuous or categorical (see ``DAG.add_edge``).
+
+An interaction ``(P1, P2, ...) -> target`` becomes one ``InteractionTerm``: the
+product of its parents, added to one equation (see ``DAG.add_interaction``).
 """
 
 from __future__ import annotations
@@ -10,7 +13,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from datagenerator.components.transforms import Transform, get_transform
-from datagenerator.core.mechanisms import CategoricalMechanism, ParentTerm
+from datagenerator.core.mechanisms import CategoricalMechanism, InteractionTerm, ParentTerm
 
 if TYPE_CHECKING:
     from datagenerator.core.graph import DAG
@@ -107,6 +110,87 @@ def build_edge_terms(
     if not terms:
         raise ValueError(f"Edge {source} -> {target} needs at least one weight in `weights`.")
     return terms
+
+
+def build_interaction_term(
+    dag: DAG,
+    parents: list[str],
+    target: str,
+    weight: float,
+    transforms: dict[str, Transform | str] | None,
+    parent_categories: dict[str, str] | None,
+    category: str | None,
+) -> InteractionTerm:
+    """Validate the arguments of an interaction and build its term.
+
+    Nothing is modified: the DAG adds the term after this succeeds.
+
+    Parameters
+    ----------
+    dag : DAG
+        The graph the interaction will be added to.
+    parents : list of str
+        Names of the multiplied parents (missing nodes count as continuous).
+    target : str
+        Name of the node whose equation receives the term.
+    weight, transforms, parent_categories, category
+        As in ``DAG.add_interaction``.
+
+    Returns
+    -------
+    InteractionTerm
+        The term, with one factor per parent in the given order.
+
+    Raises
+    ------
+    ValueError
+        If the arguments do not fit the parents or the target.
+    """
+    transforms = transforms or {}
+    parent_categories = parent_categories or {}
+    if target in parents:
+        raise ValueError(f"'{target}' cannot be a parent of its own interaction.")
+    for argument_name, argument in (("transforms", transforms), ("parent_categories", parent_categories)):
+        not_parents = sorted(set(argument) - set(parents))
+        if not_parents:
+            raise ValueError(f"`{argument_name}` keys must be parents of the interaction; got {not_parents}.")
+
+    target_mechanism = _categorical_mechanism(dag, target)
+    if target_mechanism is None and category is not None:
+        raise ValueError(f"`category` is only for a categorical target; '{target}' is continuous.")
+    if target_mechanism is not None:
+        if category is None:
+            raise ValueError(f"Target '{target}' is categorical: give the `category` whose score gets the term.")
+        _check_categories({category: None}, target_mechanism.categories, target)
+
+    factors = []
+    for parent in parents:
+        parent_mechanism = _categorical_mechanism(dag, parent)
+        if parent_mechanism is None:
+            if parent in parent_categories:
+                raise ValueError(f"`parent_categories` is only for categorical parents; '{parent}' is continuous.")
+            factors.append(ParentTerm(parent, 1.0, _resolve_transform(transforms.get(parent), {})))
+            continue
+        # A categorical parent enters as the indicator of one of its categories
+        if parent in transforms:
+            raise ValueError(f"No transform for categorical parent '{parent}': its indicator is 0 or 1.")
+        if parent not in parent_categories:
+            raise ValueError(
+                f"Parent '{parent}' is categorical: give `parent_categories={{'{parent}': category}}` "
+                "to say which indicator 1[parent == category] enters the product."
+            )
+        parent_category = parent_categories[parent]
+        _check_categories({parent_category: None}, parent_mechanism.categories, parent)
+        factors.append(
+            ParentTerm(
+                parent,
+                1.0,
+                parent_category=parent_category,
+                parent_category_code=parent_mechanism.code_of(parent_category),
+            )
+        )
+    # InteractionTerm checks the number of factors and that the parents are distinct
+    return InteractionTerm(weight, factors)
 
 
 def _resolve_transform(transform: Transform | str | None, transform_params: dict[str, Any]) -> Transform:

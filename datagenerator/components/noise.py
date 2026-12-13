@@ -7,6 +7,11 @@ from dataclasses import dataclass, field
 import numpy as np
 
 
+def format_number(value: float) -> str:
+    """Return a number with at most three significant digits (``0.35355`` -> ``0.354``, ``1.0`` -> ``1``)."""
+    return f"{value:.3g}"
+
+
 class NoiseGenerator:
     """Base class for noise generators."""
 
@@ -32,7 +37,7 @@ class GaussianNoise(NoiseGenerator):
 
     def math_notation(self) -> str:
         """Return concise mathematical notation for Gaussian noise."""
-        return f"ε ~ Gaussian(μ={self.mean}, σ={self.std})"
+        return f"ε ~ Gaussian(μ={format_number(self.mean)}, σ={format_number(self.std)})"
 
 
 @dataclass
@@ -48,7 +53,7 @@ class UniformNoise(NoiseGenerator):
 
     def math_notation(self) -> str:
         """Return concise mathematical notation for Uniform noise."""
-        return f"ε ~ Uniform({self.low}, {self.high})"
+        return f"ε ~ Uniform({format_number(self.low)}, {format_number(self.high)})"
 
 
 @dataclass
@@ -64,7 +69,7 @@ class LaplacianNoise(NoiseGenerator):
 
     def math_notation(self) -> str:
         """Return concise mathematical notation for Laplacian noise."""
-        return f"ε ~ Laplace(μ={self.loc}, b={self.scale})"
+        return f"ε ~ Laplace(μ={format_number(self.loc)}, b={format_number(self.scale)})"
 
 
 @dataclass
@@ -80,7 +85,7 @@ class StudentTNoise(NoiseGenerator):
 
     def math_notation(self) -> str:
         """Return concise mathematical notation for Student's t noise."""
-        return f"ε ~ StudentT(df={self.df}, σ={self.scale})"
+        return f"ε ~ StudentT(df={format_number(self.df)}, scale={format_number(self.scale)})"
 
 
 @dataclass
@@ -106,8 +111,16 @@ class MixtureNoise(NoiseGenerator):
 
     def math_notation(self) -> str:
         """Return concise mathematical notation for Mixture noise."""
-        comp_strs = [c.math_notation().replace("ε ~ ", "") for c in self.components]
-        return f"ε ~ Mixture({', '.join(comp_strs)})"
+        if not self.components:
+            return "ε = 0"  # sample() returns zeros for an empty mixture
+        weights = self.weights or [1.0 / len(self.components)] * len(self.components)
+        total = sum(weights)
+        # "0.7·Gaussian(...)": each component prefixed by its normalised weight
+        component_strings = [
+            f"{format_number(weight / total)}·{component.math_notation().replace('ε ~ ', '')}"
+            for weight, component in zip(weights, self.components, strict=True)
+        ]
+        return f"ε ~ Mixture({', '.join(component_strings)})"
 
 
 def noise_from_std(noise_type: str, noise_std: float, noise_params: dict[str, float]) -> NoiseGenerator:

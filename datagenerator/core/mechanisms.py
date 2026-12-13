@@ -10,6 +10,10 @@ A mechanism is split into two steps, ``draw_noise`` and ``evaluate``, so that
 the sampler can draw the noise of every node in the same order whatever the
 interventions are; this is what makes counterfactual sampling exact.
 
+A term is either a ``ParentTerm`` (one parent, ``weight * f(X)``) or an
+``InteractionTerm`` (a product of parents, ``weight * f(X) * g(Z)``). The graph
+only records which parents a node reads; how they combine lives in the terms.
+
 Categorical values are stored as integer codes (index into ``categories``).
 """
 
@@ -54,6 +58,16 @@ class ParentTerm:
     parent_category: str | None = None
     parent_category_code: int | None = None
 
+    def __post_init__(self) -> None:
+        """Validate the weight."""
+        if not np.isfinite(self.weight):
+            raise ValueError(f"A term weight must be finite, got {self.weight}.")
+
+    @property
+    def parents(self) -> list[str]:
+        """Return the parent read by this term, as a one-element list."""
+        return [self.parent]
+
     def evaluate(self, values: dict[str, np.ndarray]) -> np.ndarray:
         """Return the term's contribution for every sample.
 
@@ -84,6 +98,119 @@ class ParentTerm:
 
 
 @dataclass
+class InteractionTerm:
+    """One additive term that multiplies several parents: ``weight * f1(P1) * f2(P2) * ...``.
+
+    Each factor is a ``ParentTerm`` with weight 1, so a factor can carry its own
+    transform and a categorical parent enters as its indicator ``1[parent == category]``.
+    Main effects are separate ``ParentTerm`` objects: ``X + Z + X * Z`` is three terms.
+
+    Attributes
+    ----------
+    weight : float
+        Multiplicative weight of the product.
+    factors : list of ParentTerm
+        At least two factors on distinct parents, each with weight 1.
+    """
+
+    weight: float
+    factors: list[ParentTerm]
+
+    def __post_init__(self) -> None:
+        """Validate the weight and the factors."""
+        if not np.isfinite(self.weight):
+            raise ValueError(f"An interaction weight must be finite, got {self.weight}.")
+        if len(self.factors) < 2:
+            raise ValueError(f"An interaction needs at least two factors, got {len(self.factors)}.")
+        if len(set(self.parents)) != len(self.parents):
+            # X * X is a transform of one parent (e.g. "quadratic"), not an interaction
+            raise ValueError(f"Interaction factors must be distinct parents, got {self.parents}.")
+        if any(factor.weight != 1.0 for factor in self.factors):
+            raise ValueError("Interaction factors must have weight 1; put the weight on the interaction.")
+
+    @property
+    def parents(self) -> list[str]:
+        """Return the parents of the factors, in order."""
+        return [factor.parent for factor in self.factors]
+
+    def evaluate(self, values: dict[str, np.ndarray]) -> np.ndarray:
+        """Return the term's contribution for every sample.
+
+        Parameters
+        ----------
+        values : dict of str to ndarray
+            Values of the already computed nodes (categoricals as integer codes).
+
+        Returns
+        -------
+        ndarray
+            Contribution of this term, shape (n,).
+        """
+        product = self.factors[0].evaluate(values)
+        for factor in self.factors[1:]:
+            product = product * factor.evaluate(values)
+        return self.weight * product
+
+    def notation(self) -> str:
+        """Return the term in mathematical notation, e.g. ``-1.50 * X * 1[sex=F]``."""
+        product = " * ".join(factor.notation() for factor in self.factors)
+        if self.weight == 1.0:
+            return product
+        if self.weight == -1.0:
+            return f"-{product}"
+        return f"{self.weight:.2f} * {product}"
+
+
+Term = ParentTerm | InteractionTerm
+
+
+def join_terms(parts: list[str]) -> str:
+    """Join equation terms with " + ", writing "a - b" rather than "a + -b".
+
+    Parameters
+    ----------
+    parts : list of str
+        Terms in notation, e.g. ``["X", "-1.50 * X * Z"]``.
+
+    Returns
+    -------
+    str
+        The sum, e.g. ``"X - 1.50 * X * Z"``.
+    """
+    text = ""
+    for index, part in enumerate(parts):
+        if index == 0:
+            text = part
+        elif part.startswith("-"):
+            text += f" - {part[1:]}"
+        else:
+            text += f" + {part}"
+    return text
+
+
+def remove_by_identity(terms: list[Term], term: Term) -> None:
+    """Remove ``term`` itself from ``terms``; ``list.remove`` would drop the first equal term.
+
+    Parameters
+    ----------
+    terms : list of Term
+        The list to modify.
+    term : Term
+        The object to remove.
+
+    Raises
+    ------
+    ValueError
+        If ``term`` is not in the list.
+    """
+    for index, candidate in enumerate(terms):
+        if candidate is term:
+            del terms[index]
+            return
+    raise ValueError("Term not found in this equation.")
+
+
+@dataclass
 class ContinuousMechanism:
     """Structural equation of a continuous node: ``X = g(sum of terms + noise)``.
 
@@ -91,14 +218,14 @@ class ContinuousMechanism:
     ----------
     noise : NoiseGenerator
         Distribution of the exogenous noise.
-    terms : list of ParentTerm
-        Additive parent terms.
+    terms : list of Term
+        Additive parent terms (single-parent or interaction).
     output_transform : Transform or None
         Optional function ``g`` applied to the sum (identity if None).
     """
 
     noise: NoiseGenerator = field(default_factory=GaussianNoise)
-    terms: list[ParentTerm] = field(default_factory=list)
+    terms: list[Term] = field(default_factory=list)
     output_transform: Transform | None = None
 
     def draw_noise(self, n: int, rng: np.random.Generator) -> np.ndarray:
@@ -127,15 +254,15 @@ class ContinuousMechanism:
             total = self.output_transform(total)
         return total
 
-    def add_term(self, term: ParentTerm, category: str | None = None) -> None:
+    def add_term(self, term: Term, category: str | None = None) -> None:
         """Add a parent term; ``category`` must be None for a continuous node."""
         if category is not None:
             raise ValueError("A continuous node has no categories.")
         self.terms.append(term)
 
-    def remove_term(self, term: ParentTerm, category: str | None = None) -> None:
-        """Remove a parent term."""
-        self.terms.remove(term)
+    def remove_term(self, term: Term, category: str | None = None) -> None:
+        """Remove this exact term object (not merely an equal one)."""
+        remove_by_identity(self.terms, term)
 
     def constant(self, value: float | str, n: int) -> np.ndarray:
         """Return the array of an intervention ``do(X = value)``."""
@@ -148,7 +275,7 @@ class ContinuousMechanism:
     def equation(self, name: str) -> str:
         """Return the structural equation in mathematical notation."""
         parts = [term.notation() for term in self.terms] + [self.noise.math_notation()]
-        right_hand_side = " + ".join(parts)
+        right_hand_side = join_terms(parts)
         if self.output_transform is not None:
             right_hand_side = self.output_transform.math_notation(f"({right_hand_side})")
         return f"{name} = {right_hand_side}"
@@ -180,7 +307,7 @@ class CategoricalMechanism:
         is uniform, which is only allowed for nodes with parents.
     link : {"logit", "probit"}
         Link between scores and probabilities.
-    terms : dict of str to list of ParentTerm
+    terms : dict of str to list of Term
         Additive parent terms of each category's score.
     """
 
@@ -188,7 +315,7 @@ class CategoricalMechanism:
     probabilities: list[float] | None = None
     intercepts: list[float] | None = None
     link: Link = "logit"
-    terms: dict[str, list[ParentTerm]] = field(default_factory=dict)
+    terms: dict[str, list[Term]] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         """Validate categories, probabilities and link."""
@@ -217,21 +344,21 @@ class CategoricalMechanism:
         self.terms = {category: list(self.terms.get(category, [])) for category in self.categories}
 
     @property
-    def all_terms(self) -> list[ParentTerm]:
+    def all_terms(self) -> list[Term]:
         """Return the terms of every category in one list."""
         return [term for category in self.categories for term in self.terms[category]]
 
-    def add_term(self, term: ParentTerm, category: str | None = None) -> None:
+    def add_term(self, term: Term, category: str | None = None) -> None:
         """Add a parent term to the score of ``category``."""
         if category is None:
             raise ValueError("A term of a categorical node needs a category.")
         self.terms[category].append(term)
 
-    def remove_term(self, term: ParentTerm, category: str | None = None) -> None:
+    def remove_term(self, term: Term, category: str | None = None) -> None:
         """Remove a parent term from the score of ``category``."""
         if category is None:
             raise ValueError("A term of a categorical node needs a category.")
-        self.terms[category].remove(term)
+        remove_by_identity(self.terms[category], term)
 
     def code_of(self, category: float | str) -> int:
         """Return the integer code of a category label; an integer like 1 matches "1"."""
@@ -327,7 +454,7 @@ class CategoricalMechanism:
             has_baseline = self.probabilities is not None or self.intercepts is not None
             parts = [f"{baseline[index]:.2f}"] if has_baseline else []
             parts += [term.notation() for term in self.terms[category]]
-            lines.append(f"  score_{category} = {' + '.join(parts) or '0'}")
+            lines.append(f"  score_{category} = {join_terms(parts) or '0'}")
         return "\n".join(lines)
 
 
