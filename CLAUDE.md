@@ -33,8 +33,6 @@ datagenerator/
     └── plot.py              # plot_dag (matplotlib)
 ```
 
-See `documentation.md` for the architecture and design decisions.
-
 ## Architecture
 
 - Each node owns a **mechanism** (its structural equation). The DAG stores no edge list:
